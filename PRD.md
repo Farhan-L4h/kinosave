@@ -6,9 +6,9 @@
 
 | Field | Nilai |
 | --- | --- |
-| Versi dokumen | 1.1 |
+| Versi dokumen | 1.2 |
 | Tanggal | 2026-12-20 |
-| Catatan | v1.1: deploy provider ke VPS Altare, bot Telegram terpisah, perbaikan unduh web (href hasil polling), /files header/CORS. |
+| Catatan | v1.2: cookies YouTube untuk yt-dlp, format selector TikTok/IG fallback, monitor polling retry. |
 | Owner | Farhan (kinosave.han06.web.id) |
 | Status | Dipakai (v0.1.0 ter-install di Windows) |
 | Repo | `github.com/Farhan-L4h/kinosave` |
@@ -343,6 +343,27 @@ Kontrol: `kinosave-ctl start|stop|restart|status|ensure`. Autostart via hook
 ada.
 
 ### 14.1 Perbaikan web (v1.1)
+
+- Bug: setelah job async selesai, `handleSubmit` di `src/Conten.tsx` memakai
+  `data.downloadUrl` (undefined) alih-alih `downloadUrl` hasil polling, sehingga
+  anchor DOWNLOAD tidak punya href. Diperbaiki: `setResult({ downloadUrl, filename, platform })`.
+- `/files/` di provider: GET/HEAD, strip query string, `Content-Length`,
+  `Content-Disposition` dengan nama ASCII + `filename*=UTF-8''...` (RFC 5987)
+  agar judul non-Latin1 tidak crash (`ERR_INVALID_CHAR`), plus header CORS
+  `Access-Control-Allow-Origin: *` dan `Cache-Control: no-store`.
+- Deploy web ke Vercel production dilakukan setelah `npm run build` (tsc + vite).
+
+### 14.2 Perbaikan yt-dlp bot-check & format (v1.2)
+
+- YouTube "Sign in to confirm you're not a bot": provider kini memakai cookies dari
+  `COOKIES_FILE` (default `/root/.kinosave/cookies.txt`) via flag `--cookies`.
+  Jika cookies tidak ada, error yang jelas dikembalikan. Jika bot-check tetap
+  muncul, retry dengan `player_client=tv_embedded`. Salin cookies YouTube (Netscape
+  format) ke `/root/.kinosave/cookies.txt` lalu restart provider.
+- Format selector diperluas dengan fallback `.../best[height<=...]/best` agar
+  TikTok/IG yang tidak punya format terpisah tetap bisa diunduh.
+- Monitor: `polling error: fetch failed` adalah error jaringan sementara; bot
+  harus retry dengan backoff dan monitor tidak perlu alert untuk error ini.
 
 - Bug: setelah job async selesai, `handleSubmit` di `src/Conten.tsx` memakai
   `data.downloadUrl` (undefined) alih-alih `downloadUrl` hasil polling, sehingga

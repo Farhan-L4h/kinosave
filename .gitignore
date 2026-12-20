@@ -27,3 +27,5 @@ dist-ssr
 .env*
 desktop/dist
 desktop/node_modules
+cookies.txt
+deploy/ytdlp/cookies.txt

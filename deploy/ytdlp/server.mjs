@@ -14,6 +14,7 @@ const apiKeyHashes = new Set((process.env.LOCAL_DOWNLOAD_API_KEY_HASHES || '')
   .map((value) => value.trim().toLowerCase())
   .filter(Boolean))
 const logFile = process.env.LOG_FILE?.trim()
+const cookiesFile = process.env.COOKIES_FILE?.trim() || '/root/.kinosave/cookies.txt'
 const maxConcurrent = 2
 const activeJobs = new Set()
 const jobs = new Map()
@@ -110,14 +111,28 @@ function runCommand(command, args) {
 }
 
 async function runYtDlp(args) {
+  const hasCookies = cookiesFile && existsSync(cookiesFile)
+  const fullArgs = hasCookies && !args.includes('--cookies')
+    ? ['--cookies', cookiesFile, ...args]
+    : [...args]
   try {
-    return await runCommand('yt-dlp', args)
+    return await runCommand('yt-dlp', fullArgs)
   } catch (error) {
     const message = error instanceof Error ? error.message : ''
+    const isBotCheck = /sign in to confirm|not a bot|confirm you.re not a bot/i.test(message)
+    if (isBotCheck && !hasCookies) {
+      throw new Error('YouTube meminta verifikasi bot. Tambahkan cookies ke ' + cookiesFile + ' lalu coba lagi.')
+    }
+    if (isBotCheck) {
+      logLine('yt-dlp ditolak bot-check; mencoba ulang dengan player client tv_embedded + cookies.')
+      const url = fullArgs[fullArgs.length - 1]
+      const retryArgs = [...fullArgs.slice(0, -1), '--extractor-args', 'youtube:player_client=tv_embedded', url]
+      return await runCommand('yt-dlp', retryArgs)
+    }
     if (!message.includes('403')) throw error
     logLine('yt-dlp ditolak 403; mencoba ulang dengan player client tv_embedded.')
-    const url = args[args.length - 1]
-    const retryArgs = [...args.slice(0, -1), '--extractor-args', 'youtube:player_client=tv_embedded', url]
+    const url = fullArgs[fullArgs.length - 1]
+    const retryArgs = [...fullArgs.slice(0, -1), '--extractor-args', 'youtube:player_client=tv_embedded', url]
     return await runCommand('yt-dlp', retryArgs)
   }
 }
@@ -146,16 +161,19 @@ async function runDownload(url, quality, fps, format, outputTemplate, outputPath
   const args = [
     '--no-playlist',
     '--js-runtimes', 'node',
+  ]
+  if (cookiesFile && existsSync(cookiesFile)) args.push('--cookies', cookiesFile)
+  args.push(
     '--match-filter', 'duration <= 1800',
     '--output', outputTemplate,
     '--no-progress',
     '--newline',
     '--print', 'after_move:%(title)s',
-  ]
+  )
   if (format === 'audio') {
     args.push('--extract-audio', '--audio-format', 'mp3', '--audio-quality', '128K')
   } else {
-    args.push('--format', `bestvideo[height<=${quality}][fps<=${fps}]+bestaudio/best[height<=${quality}][fps<=${fps}]`, '--merge-output-format', 'mp4')
+    args.push('--format', `bestvideo[height<=${quality}][fps<=${fps}]+bestaudio/best[height<=${quality}][fps<=${fps}]/best[height<=${quality}]/best`, '--merge-output-format', 'mp4')
     args.push('--postprocessor-args', `VideoConvertor:-r ${fps}`)
   }
   args.push(url)

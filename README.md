@@ -275,6 +275,34 @@ tanpa app desktop. Kontrol service: `kinosave-ctl start|stop|restart|status`.
 - Aturan: jangan biarkan storage membengkak (kuota 15 GB), jangan ganggu
   bot shared `@Kinoel_bot`/Hermes, selalu update PRD & README.
 
+### Cookies YouTube (v1.2)
+
+Jika provider mendapat error "Sign in to confirm you're not a bot":
+1. Ekspor cookies YouTube (Netscape format) ke file.
+2. Salin ke `/root/.kinosave/cookies.txt` di VPS.
+3. Set env `COOKIES_FILE=/root/.kinosave/cookies.txt` (opsional, default sudah benar).
+4. Restart provider: `kinosave-ctl restart`.
+
+### Deploy ulang provider
+
+```bash
+# Di VPS (SSH port 26389):
+scp -P 26389 deploy/ytdlp/server.mjs root@sg-sgp06.altare.global:/opt/kinosave/deploy/ytdlp/server.mjs
+scp -P 26389 deploy/ytdlp/cookies.txt root@sg-sgp06.altare.global:/root/.kinosave/cookies.txt
+ssh -p 26389 root@sg-sgp06.altare.global 'kinosave-ctl restart'
+```
+
+
+Provider kini juga berjalan di VPS Altare agar website publik bisa download
+tanpa app desktop. Kontrol service: `kinosave-ctl start|stop|restart|status`.
+
+- Provider: `/opt/kinosave/deploy/ytdlp/server.mjs` (port 9001) via Cloudflare
+  tunnel `kinosave-api` → `https://api-kinosave.han06.web.id`.
+- Bot: `/opt/kinosave/bot/bot.mjs` (token khusus), monitor:
+  `/opt/kinosave/bot/monitor.mjs`.
+- Aturan: jangan biarkan storage membengkak (kuota 15 GB), jangan ganggu
+  bot shared `@Kinoel_bot`/Hermes, selalu update PRD & README.
+
 ## Alur bot (bubble)
 
 `/start` → menu (`⬇️ Download Video`, `🎵 Download Audio`, `📊 Cek Status Server`)
