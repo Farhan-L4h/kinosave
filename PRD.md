@@ -6,8 +6,9 @@
 
 | Field | Nilai |
 | --- | --- |
-| Versi dokumen | 1.0 |
-| Tanggal | 2026-11-21 |
+| Versi dokumen | 1.1 |
+| Tanggal | 2026-12-20 |
+| Catatan | v1.1: deploy provider ke VPS Altare, bot Telegram terpisah, perbaikan unduh web (href hasil polling), /files header/CORS. |
 | Owner | Farhan (kinosave.han06.web.id) |
 | Status | Dipakai (v0.1.0 ter-install di Windows) |
 | Repo | `github.com/Farhan-L4h/kinosave` |
@@ -319,3 +320,95 @@ curl -X POST https://kinosave.han06.web.id/api/info `
 
 Dokumen terkait: [README.md](./README.md) · [BACKEND_GUIDE.md](./BACKEND_GUIDE.md) ·
 [PROJECT_ANALYSIS.md](./PROJECT_ANALYSIS.md)
+
+---
+
+## 14. Deployment VPS (Altare) — pengganti Model A untuk web publik
+
+Provider lokal di Windows digantikan oleh VPS Altare (`root@sg-sgp06.altare.global`,
+port SSH 26389) agar website publik bisa download tanpa user membuka app
+desktop. Cloudflare Named Tunnel `kinosave-api` tetap mengekspos
+`127.0.0.1:9001` ke `https://api-kinosave.han06.web.id`.
+
+Komponen di VPS (`/opt/kinosave`):
+- `deploy/ytdlp/server.mjs` — provider Node (port 9001), yt-dlp 2026.12.12,
+  ffmpeg/ffprobe 7.0.2, cookies di `/root/.kinosave/cookies.txt`.
+- `bot/bot.mjs` — bot Telegram terpisah (token khusus KinoSave).
+- `bot/monitor.mjs` — pemantau log + alert ke chat id 7035692786.
+- `/usr/local/bin/kinosave-ctl` — kontrol service + watchdog (flock, loop 10 s).
+- Cloudflare tunnel `kinosave-api` (protocol http2).
+
+Kontrol: `kinosave-ctl start|stop|restart|status|ensure`. Autostart via hook
+`/root/.profile`. Bot + monitor hanya jalan jika `/opt/kinosave/bot/enabled`
+ada.
+
+### 14.1 Perbaikan web (v1.1)
+
+- Bug: setelah job async selesai, `handleSubmit` di `src/Conten.tsx` memakai
+  `data.downloadUrl` (undefined) alih-alih `downloadUrl` hasil polling, sehingga
+  anchor DOWNLOAD tidak punya href. Diperbaiki: `setResult({ downloadUrl, filename, platform })`.
+- `/files/` di provider: GET/HEAD, strip query string, `Content-Length`,
+  `Content-Disposition` dengan nama ASCII + `filename*=UTF-8''...` (RFC 5987)
+  agar judul non-Latin1 tidak crash (`ERR_INVALID_CHAR`), plus header CORS
+  `Access-Control-Allow-Origin: *` dan `Cache-Control: no-store`.
+- Deploy web ke Vercel production dilakukan setelah `npm run build` (tsc + vite).
+
+---
+
+## 15. Bot Telegram (VPS)
+
+Bot terpisah dengan token `9019795487:...` (`@KinosaveDownload_bot`) agar tidak
+konflik getUpdates dengan bot lain. Hanya chat id yang ada di
+`TELEGRAM_ALLOWED_CHATS` (7035692786) yang dilayani.
+
+Alur bubble (inline keyboard):
+1. `/start` / `/help` / `/menu` / `/download` tanpa arg → bubble menu:
+   `⬇️ Download Video`, `🎵 Download Audio`, `📊 Cek Status Server`.
+2. Klik `Download Video`/`Download Audio` → bot meminta link; state `awaiting link`.
+3. Link terkirim → auto-detect platform (YouTube/Instagram/TikTok) → bubble baru
+   berisi platform + judul + tombol resolusi.
+   - YouTube: resolusi dari `/api/info` (fallback 2160/1440/1080/720/480/360).
+   - Instagram/TikTok: 1080/720/480/360.
+4. Pilih resolusi → bubble lama ditandai pilihan, bubble baru berisi tombol FPS.
+   - YouTube: FPS dari `/api/info`; lainnya `[60, 30]`.
+5. Pilih FPS → job antrean dimulai, bubble progress baru; file dikirim ke chat
+   (batas 48 MB, temp dihapus setelah kirim).
+6. Audio: tombol 320/192/128 kbps.
+
+Callback data: `kdl|mode|video|audio`, `kdl|res|<token>|<height>`,
+`kdl|fps|<token>|<fps>`, `kdl|audio|<token>|<bitrate>`, `kdl|cancel`,
+`kdl|status`. Token pending TTL 2 jam.
+
+Perintah: `/download <link>` (alias `/dl`) juga langsung menampilkan bubble
+resolusi (mode video default), `/status`, `/id`. Link kosong tanpa mode → menu.
+
+### 15.1 Monitoring
+
+`monitor.mjs` tail log `api/bot/tunnel/alerts`, alert ke `ALERT_CHAT_ID` bila
+error/crash/disk < 3.5 GB/cgroup mem > 90%, throttled. "Server mati" notice
+dikirim saat boot (uptime < 600 s). Tidak ada dead-man's switch eksternal.
+
+---
+
+## 16. Aturan proyek (project rules)
+
+1. **Kuota VPS 15 GB** — jangan biarkan storage membengkak. Hapus temp setelah
+   kirim, purge file hasil di `downloads/` (maks 15 menit server / 1 jam bot),
+   rotasi log > 2 MB. Jaga free disk aman (> 3.5 GB).
+2. **Jangan ganggu sistem lain di VPS** — bot KinoSave pakai token sendiri;
+   jangan sentuh bot shared `@Kinoel_bot` (token 9137352056) atau perintah
+   Hermes. Abaikan perintah `/...` milik sistem lain.
+3. **Bot terpisah** — jangan pakai `deleteWebhook`/`drop_pending_updates`;
+   polling conflict (409) di-backoff 30 s, bukan restart.
+4. **Jangan commit secret** — API key, cookie, token, `.env*` tidak masuk Git.
+   Kunci di Vercel = `LOCAL_DOWNLOAD_API_KEY`.
+5. **YouTube only** di provider (`--match-filter duration <= 1800` hanya YouTube;
+   IG/TikTok tanpa filter). Maks durasi 30 menit.
+6. **Batas Telegram 50 MB** — bot cap 48 MB; file lebih besar → sarankan
+   resolusi lebih rendah atau audio.
+7. **Selalu update PRD & README** saat ada fitur/aturan baru (versi + tanggal).
+8. **Jangan deploy/push tanpa diminta** kecuali "tolong perbaiki" web (deploy
+   Vercel diizinkan). Jangan ubah data produksi tanpa izin.
+9. **Tes kecil** — setelah ubah, jalankan `node --check`, build, curl endpoint;
+   jangan jalankan suite besar.
+10. **Bahasa** — balas user dalam Bahasa Indonesia, singkat.

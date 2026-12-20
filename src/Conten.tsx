@@ -299,7 +299,7 @@ export default function KinoSave() {
       const filename = providerFilename.trim()
         ? providerFilename
         : `${videoTitle || 'kinosave-download'}.${extension}`
-      setResult({ downloadUrl: data.downloadUrl, filename, platform })
+      setResult({ downloadUrl, filename, platform })
       setProgress(100)
       setProgressLabel('Selesai. File siap diunduh.')
       addDebugLog(`Download siap: ${filename}.`)

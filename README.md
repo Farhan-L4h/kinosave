@@ -12,6 +12,8 @@
 
 Website: **https://kinosave.han06.web.id** — gratis, tanpa akun, tanpa biaya bulanan.
 
+Bot Telegram: **@KinosaveDownload_bot** (VPS) — menu bubble, pilih resolusi lalu FPS, auto-detect platform (YouTube/Instagram/TikTok).
+
 Dokumen terkait: [PRD.md](./PRD.md) (requirement & runbook) ·
 [BACKEND_GUIDE.md](./BACKEND_GUIDE.md) (detail backend) ·
 [PROJECT_ANALYSIS.md](./PROJECT_ANALYSIS.md) (analisis awal)
@@ -260,3 +262,24 @@ Duplicate names receive a safe suffix such as `(2)`.
 
 See [BACKEND_GUIDE.md](./BACKEND_GUIDE.md) for backend deployment details and
 troubleshooting.
+
+## VPS & Bot Telegram (Altare)
+
+Provider kini juga berjalan di VPS Altare agar website publik bisa download
+tanpa app desktop. Kontrol service: `kinosave-ctl start|stop|restart|status`.
+
+- Provider: `/opt/kinosave/deploy/ytdlp/server.mjs` (port 9001) via Cloudflare
+  tunnel `kinosave-api` → `https://api-kinosave.han06.web.id`.
+- Bot: `/opt/kinosave/bot/bot.mjs` (token khusus), monitor:
+  `/opt/kinosave/bot/monitor.mjs`.
+- Aturan: jangan biarkan storage membengkak (kuota 15 GB), jangan ganggu
+  bot shared `@Kinoel_bot`/Hermes, selalu update PRD & README.
+
+## Alur bot (bubble)
+
+`/start` → menu (`⬇️ Download Video`, `🎵 Download Audio`, `📊 Cek Status Server`)
+→ klik Download Video/Audio → bot minta link → kirim link → auto-detect platform
+→ bubble resolusi (YT dari `/api/info`, fallback 2160/1440/1080/720/480/360;
+IG/TikTok 1080/720/480/360) → pilih resolusi → bubble FPS (YT dari info,
+lainnya 60/30) → pilih FPS → job antrean → file dikirim (≤ 48 MB).
+Audio: 320/192/128 kbps.

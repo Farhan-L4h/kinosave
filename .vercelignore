@@ -1,0 +1,10 @@
+.git
+desktop
+deploy
+downloads
+logs
+node_modules
+dist
+.vercel
+*.local
+.env*
