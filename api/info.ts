@@ -1,6 +1,10 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node'
 
-const ALLOWED_HOSTS = new Set(['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be'])
+const ALLOWED_HOSTS = new Set([
+  'youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be',
+  'instagram.com', 'www.instagram.com', 'm.instagram.com', 'instagr.am',
+  'tiktok.com', 'www.tiktok.com', 'm.tiktok.com', 'vm.tiktok.com', 'vt.tiktok.com',
+])
 
 function json(response: VercelResponse, body: Record<string, unknown>, status = 200) {
   return response.status(status).setHeader('Cache-Control', 'no-store').json(body)
@@ -31,18 +35,22 @@ export default async function handler(request: VercelRequest, response: VercelRe
   if (request.method !== 'POST') return json(response, { error: 'Method tidak didukung.' }, 405)
   const body = (typeof request.body === 'object' && request.body !== null ? request.body : {}) as { url?: unknown }
   const url = typeof body.url === 'string' ? body.url.trim() : ''
-  if (!url || !isAllowedSource(url)) return json(response, { error: 'URL HTTPS YouTube yang valid wajib diisi.' }, 400)
+  if (!url || !isAllowedSource(url)) return json(response, { error: 'URL HTTPS YouTube, TikTok, atau Instagram yang valid wajib diisi.' }, 400)
 
   const endpoint = infoEndpoint()
   if (!endpoint) return json(response, { error: 'Downloader belum dikonfigurasi.' }, 503)
 
+  const forwarded = request.headers['x-forwarded-for']
+  const ip = String((Array.isArray(forwarded) ? forwarded[0] : forwarded) || '').split(',')[0].trim()
+
   const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), 20_000)
+  const timeout = setTimeout(() => controller.abort(), 25_000)
   try {
     const headers: Record<string, string> = {
       Accept: 'application/json',
       'Content-Type': 'application/json',
     }
+    if (ip) headers['x-client-ip'] = ip
     const apiKey = process.env.MEDIA_PROVIDER_API_KEY?.trim()
     if (apiKey) headers.Authorization = `Api-Key ${apiKey}`
     const providerResponse = await fetch(endpoint, {
@@ -51,7 +59,7 @@ export default async function handler(request: VercelRequest, response: VercelRe
       body: JSON.stringify({ url }),
       signal: controller.signal,
     })
-    const providerData = await providerResponse.json() as Record<string, unknown>
+    const providerData = await providerResponse.json().catch(() => ({})) as Record<string, unknown>
     return json(response, providerData, providerResponse.status)
   } catch (error) {
     console.error('media provider info request failed', error)

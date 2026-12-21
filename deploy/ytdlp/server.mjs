@@ -1,5 +1,5 @@
 import { appendFileSync, createReadStream, existsSync, mkdirSync, readdir, readdirSync, rename, stat, statSync, unlink, unlinkSync } from 'node:fs'
-import { createHash, randomUUID } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { basename, join } from 'node:path'
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
@@ -15,16 +15,23 @@ const apiKeyHashes = new Set((process.env.LOCAL_DOWNLOAD_API_KEY_HASHES || '')
   .filter(Boolean))
 const logFile = process.env.LOG_FILE?.trim()
 const cookiesFile = process.env.COOKIES_FILE?.trim() || '/root/.kinosave/cookies.txt'
-const maxConcurrent = 2
+const maxConcurrent = Number(process.env.MAX_CONCURRENT || 2)
+const maxPerIp = Number(process.env.MAX_ACTIVE_PER_IP || 2)
+const maxDurationSec = Number(process.env.MAX_DURATION || 1800)
+const maxFileBytes = Number(process.env.MAX_FILE_BYTES || 300 * 1024 * 1024)
+const rateLimitMax = Number(process.env.RATE_LIMIT_MAX || 12)
+const rateWindowMs = Number(process.env.RATE_LIMIT_WINDOW_MS || 10 * 60 * 1000)
+const infoRateLimitMax = Number(process.env.INFO_RATE_LIMIT_MAX || 40)
 const activeJobs = new Set()
+const activeByIp = new Map()
 const jobs = new Map()
+const fileTokens = new Map()
 const JOB_TTL_MS = 60 * 60 * 1000
+const FILE_TTL_MS = 60 * 60 * 1000
 const youtubeHosts = new Set(['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be'])
-const allowedHosts = new Set([
-  ...youtubeHosts,
-  'instagram.com', 'www.instagram.com', 'm.instagram.com', 'instagr.am',
-  'tiktok.com', 'www.tiktok.com', 'm.tiktok.com', 'vm.tiktok.com', 'vt.tiktok.com',
-])
+const instagramHosts = new Set(['instagram.com', 'www.instagram.com', 'm.instagram.com', 'instagr.am'])
+const tiktokHosts = new Set(['tiktok.com', 'www.tiktok.com', 'm.tiktok.com', 'vm.tiktok.com', 'vt.tiktok.com'])
+const allowedHosts = new Set([...youtubeHosts, ...instagramHosts, ...tiktokHosts])
 const qualities = new Set(['360', '480', '720', '1080', '1440', '2160'])
 
 mkdirSync(downloadDir, { recursive: true })
@@ -34,7 +41,7 @@ setInterval(() => {
     for (const file of files) {
       const filePath = join(downloadDir, file)
       stat(filePath, (statError, details) => {
-        if (!statError && Date.now() - details.mtimeMs > 60 * 60 * 1000) unlink(filePath, () => {})
+        if (!statError && Date.now() - details.mtimeMs > FILE_TTL_MS) unlink(filePath, () => {})
       })
     }
   })
@@ -43,6 +50,9 @@ setInterval(() => {
 setInterval(() => {
   for (const [id, job] of jobs) {
     if (Date.now() - job.createdAt > JOB_TTL_MS) jobs.delete(id)
+  }
+  for (const [token, entry] of fileTokens) {
+    if (Date.now() - entry.createdAt > FILE_TTL_MS) fileTokens.delete(token)
   }
 }, 10 * 60 * 1000).unref()
 
@@ -76,6 +86,10 @@ function send(response, status, body) {
   response.end(JSON.stringify(body))
 }
 
+function sendError(response, status, code, error) {
+  return send(response, status, { error, code })
+}
+
 function isAllowedUrl(value) {
   try {
     const url = new URL(value)
@@ -92,6 +106,88 @@ function isYouTubeUrl(value) {
   } catch {
     return false
   }
+}
+
+function platformOf(value) {
+  try {
+    const url = new URL(value)
+    if (url.protocol !== 'https:') return null
+    const hostname = url.hostname.toLowerCase()
+    if (youtubeHosts.has(hostname)) return 'youtube'
+    if (instagramHosts.has(hostname)) return 'instagram'
+    if (tiktokHosts.has(hostname)) return 'tiktok'
+    return null
+  } catch {
+    return null
+  }
+}
+
+function cookieFileFor(platform) {
+  const specific = platform === 'instagram'
+    ? process.env.INSTAGRAM_COOKIES_FILE?.trim()
+    : platform === 'tiktok'
+      ? process.env.TIKTOK_COOKIES_FILE?.trim()
+      : process.env.COOKIES_FILE?.trim()
+  const chosen = specific || cookiesFile
+  return chosen && existsSync(chosen) ? chosen : null
+}
+
+function classifyError(raw) {
+  const message = String(raw || '')
+  if (/ip address is blocked|blocked from accessing this (?:post|video)/i.test(message)) {
+    return { code: 'IP_BLOCKED', error: 'Platform memblokir server ini untuk post tersebut. Coba pakai link lain.' }
+  }
+  if (/sign in to confirm|not a bot|confirm you.re not a bot/i.test(message)) {
+    return { code: 'BOT_CHECK', error: 'YouTube meminta verifikasi bot. Coba lagi beberapa saat atau pakai link lain.' }
+  }
+  if (/file terlalu besar/i.test(message)) {
+    return { code: 'FILE_TOO_LARGE', error: 'File terlalu besar untuk diunduh di server ini.' }
+  }
+  if (/requested format is not available|format is not available/i.test(message)) {
+    return { code: 'FORMAT_UNAVAILABLE', error: 'Resolusi atau format yang dipilih tidak tersedia untuk video ini.' }
+  }
+  if (/match filter|duration/i.test(message)) {
+    return { code: 'TOO_LONG', error: `Video terlalu panjang (maksimal ${Math.round(maxDurationSec / 60)} menit).` }
+  }
+  if (/no video (?:in|found)|does not contain video|no media found/i.test(message)) {
+    return { code: 'NO_VIDEO', error: 'Post ini tidak berisi video yang bisa diunduh.' }
+  }
+  if (/login required|login_required|rate.?limit|too many requests|\b429\b|checkpoint/i.test(message)) {
+    return { code: 'LOGIN_REQUIRED', error: 'Konten butuh login atau platform membatasi permintaan. Coba lagi beberapa saat.' }
+  }
+  if (/private|not available|no video|empty media|does not exist|unavailable/i.test(message)) {
+    return { code: 'UNAVAILABLE', error: 'Konten privat atau tidak tersedia.' }
+  }
+  if (/unsupported url/i.test(message)) {
+    return { code: 'UNSUPPORTED_URL', error: 'Link tidak didukung.' }
+  }
+  return { code: 'DOWNLOAD_FAILED', error: 'Download gagal di server. Coba lagi beberapa saat atau pakai link lain.' }
+}
+
+function clientIp(request) {
+  const header = request.headers['x-client-ip']
+  const forwarded = Array.isArray(header) ? header[0] : header
+  const value = String(forwarded || '').split(',')[0].trim()
+  return value || request.socket.remoteAddress || 'unknown'
+}
+
+const rateBuckets = new Map()
+function allowRate(ip, limit) {
+  const now = Date.now()
+  const key = ip
+  const list = (rateBuckets.get(key) || []).filter((at) => now - at < rateWindowMs)
+  if (list.length >= limit) {
+    rateBuckets.set(key, list)
+    return false
+  }
+  list.push(now)
+  rateBuckets.set(key, list)
+  if (rateBuckets.size > 5000) {
+    for (const [bucketKey, stamps] of rateBuckets) {
+      if (!stamps.some((at) => now - at < rateWindowMs)) rateBuckets.delete(bucketKey)
+    }
+  }
+  return true
 }
 
 function readBody(request) {
@@ -112,42 +208,60 @@ function readBody(request) {
   })
 }
 
-function runCommand(command, args) {
+function runCommand(command, args, { onStdout } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'] })
     let output = ''
     let error = ''
-    child.stdout.on('data', (chunk) => { output += chunk.toString() })
+    child.stdout.on('data', (chunk) => {
+      const text = chunk.toString()
+      output += text
+      if (onStdout) {
+        try { onStdout(text) } catch {}
+      }
+    })
     child.stderr.on('data', (chunk) => { error += chunk.toString() })
     child.on('error', reject)
     child.on('close', (code) => code === 0 ? resolve(output) : reject(new Error(error.slice(-1000) || `${command} exited with ${code}`)))
   })
 }
 
-async function runYtDlp(args) {
-  const hasCookies = cookiesFile && existsSync(cookiesFile)
-  const fullArgs = hasCookies && !args.includes('--cookies')
-    ? ['--cookies', cookiesFile, ...args]
+function progressParser(onProgress) {
+  let buffer = ''
+  return (chunk) => {
+    buffer += chunk
+    const lines = buffer.split(/\r?\n/)
+    buffer = lines.pop() || ''
+    for (const line of lines) {
+      const match = line.match(/^download:\s*([\d.]+)%/)
+      if (!match) continue
+      const percent = Number(match[1])
+      if (Number.isFinite(percent)) onProgress(Math.max(1, Math.min(85, Math.round(percent * 0.85))))
+    }
+  }
+}
+
+async function runYtDlp(args, { platform = '', onStdout } = {}) {
+  const cookieFile = cookieFileFor(platform)
+  const fullArgs = cookieFile && !args.includes('--cookies')
+    ? ['--cookies', cookieFile, ...args]
     : [...args]
   try {
-    return await runCommand('yt-dlp', fullArgs)
+    return await runCommand('yt-dlp', fullArgs, { onStdout })
   } catch (error) {
     const message = error instanceof Error ? error.message : ''
+    if (platform !== 'youtube') throw error
     const isBotCheck = /sign in to confirm|not a bot|confirm you.re not a bot/i.test(message)
-    if (isBotCheck && !hasCookies) {
+    if (isBotCheck && !cookieFile) {
       throw new Error('YouTube meminta verifikasi bot. Tambahkan cookies ke ' + cookiesFile + ' lalu coba lagi.')
     }
-    if (isBotCheck) {
-      logLine('yt-dlp ditolak bot-check; mencoba ulang dengan player client mweb,web_embedded,tv_simply,android_vr + cookies.')
+    if (isBotCheck || message.includes('403')) {
+      logLine('yt-dlp YouTube ditolak; mencoba ulang dengan player client mweb,web_embedded,tv_simply,android_vr.')
       const url = fullArgs[fullArgs.length - 1]
       const retryArgs = [...fullArgs.slice(0, -1), '--extractor-args', 'youtube:player_client=mweb,web_embedded,tv_simply,android_vr', url]
-      return await runCommand('yt-dlp', retryArgs)
+      return await runCommand('yt-dlp', retryArgs, { onStdout })
     }
-    if (!message.includes('403')) throw error
-    logLine('yt-dlp ditolak 403; mencoba ulang dengan player client mweb,web_embedded,tv_simply,android_vr.')
-    const url = fullArgs[fullArgs.length - 1]
-    const retryArgs = [...fullArgs.slice(0, -1), '--extractor-args', 'youtube:player_client=mweb,web_embedded,tv_simply,android_vr', url]
-    return await runCommand('yt-dlp', retryArgs)
+    throw error
   }
 }
 
@@ -171,19 +285,25 @@ function availableFilePath(title, extension) {
   return { fileName: candidate, filePath: join(downloadDir, candidate) }
 }
 
-async function runDownload(url, quality, fps, format, outputTemplate, outputPath, id) {
+function removeJobFiles(id) {
+  try {
+    for (const file of readdirSync(downloadDir)) {
+      if (file.startsWith(`${id}.`)) unlink(join(downloadDir, file), () => {})
+    }
+  } catch {}
+}
+
+async function runDownload({ url, platform, quality, fps, format, outputTemplate, outputPath, id, onProgress }) {
   const args = [
     '--no-playlist',
     '--js-runtimes', 'node',
-  ]
-  if (cookiesFile && existsSync(cookiesFile)) args.push('--cookies', cookiesFile)
-  args.push(
     '--output', outputTemplate,
-    '--no-progress',
     '--newline',
+    '--progress',
+    '--progress-template', 'download:%(progress._percent_str)s',
     '--print', 'after_move:%(title)s',
-  )
-  if (isYouTubeUrl(url)) args.push('--match-filter', 'duration <= 1800')
+  ]
+  if (platform === 'youtube') args.push('--match-filter', `duration <= ${maxDurationSec}`)
   if (format === 'audio') {
     args.push('--extract-audio', '--audio-format', 'mp3', '--audio-quality', '128K')
   } else {
@@ -191,17 +311,24 @@ async function runDownload(url, quality, fps, format, outputTemplate, outputPath
     args.push('--postprocessor-args', `VideoConvertor:-r ${fps}`)
   }
   args.push(url)
-  const commandOutput = await runYtDlp(args)
+  const commandOutput = await runYtDlp(args, { platform, onStdout: progressParser(onProgress) })
   const title = safeFileTitle(commandOutput.split(/\r?\n/).map((line) => line.trim()).filter(Boolean).pop() || '')
   const sourceName = readdirSync(downloadDir).find((file) => file.startsWith(`${id}.source.`))
   if (!sourceName) throw new Error('File video dari yt-dlp tidak ditemukan.')
+  const sourcePath = join(downloadDir, sourceName)
+  if (statSync(sourcePath).size > maxFileBytes) {
+    unlink(sourcePath, () => {})
+    throw new Error('File terlalu besar untuk diunduh di server ini.')
+  }
   if (format === 'audio') {
-    await new Promise((resolve, reject) => rename(join(downloadDir, sourceName), outputPath, (error) => error ? reject(error) : resolve()))
+    await new Promise((resolve, reject) => rename(sourcePath, outputPath, (error) => error ? reject(error) : resolve()))
+    onProgress(98)
     return { title, fps: null }
   }
+  onProgress(88)
   await runCommand('ffmpeg', [
     '-y',
-    '-i', join(downloadDir, sourceName),
+    '-i', sourcePath,
     '-c:v', 'libx264',
     '-r', String(fps),
     '-preset', 'veryfast',
@@ -211,31 +338,55 @@ async function runDownload(url, quality, fps, format, outputTemplate, outputPath
     '-movflags', '+faststart',
     outputPath,
   ])
-  unlink(join(downloadDir, sourceName), () => {})
+  unlink(sourcePath, () => {})
+  if (statSync(outputPath).size > maxFileBytes) {
+    unlink(outputPath, () => {})
+    throw new Error('File terlalu besar untuk diunduh di server ini.')
+  }
   const fpsOutput = await runCommand('ffprobe', ['-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=r_frame_rate', '-of', 'default=noprint_wrappers=1:nokey=1', outputPath])
   const fpsValue = Number(fpsOutput.trim().split('/')[0]) / Number(fpsOutput.trim().split('/')[1] || 1)
+  onProgress(96)
   return { title, fps: Number.isFinite(fpsValue) ? Math.round(fpsValue) : fps }
 }
 
-async function processDownload({ id, url, quality, fps, format, extension, outputTemplate, outputPath }) {
-  const job = jobs.get(id) || { status: 'processing', createdAt: Date.now(), url: null, filename: null, error: null }
+async function processDownload({ id, ip, url, platform, quality, fps, format, extension, outputTemplate, outputPath }) {
+  const job = jobs.get(id) || { status: 'processing', createdAt: Date.now(), url: null, filename: null, error: null, code: null, progress: 0 }
+  job.status = 'processing'
+  job.progress = 0
+  jobs.set(id, job)
   try {
-    const result = await runDownload(url, quality, fps, format, outputTemplate, outputPath, id)
+    const result = await runDownload({
+      url, platform, quality, fps, format, outputTemplate, outputPath, id,
+      onProgress: (value) => {
+        const next = Math.max(1, Math.min(99, Math.round(value)))
+        if (next > (job.progress || 0)) job.progress = next
+      },
+    })
     const title = `${result.title} - ${quality}p${result.fps ? ` ${result.fps}fps` : ''}`
     if (!existsSync(outputPath)) throw new Error('File hasil download tidak ditemukan.')
     const finalFile = availableFilePath(title, extension)
     await new Promise((resolve, reject) => rename(outputPath, finalFile.filePath, (error) => error ? reject(error) : resolve()))
+    const token = randomBytes(24).toString('hex')
+    fileTokens.set(token, { fileName: finalFile.fileName, createdAt: Date.now() })
     job.status = 'done'
-    job.url = `${publicBaseUrl || `http://${host}:${port}`}/files/${encodeURIComponent(finalFile.fileName)}`
+    job.progress = 100
+    job.url = `${publicBaseUrl || `http://${host}:${port}`}/files/${token}/${encodeURIComponent(finalFile.fileName)}`
     job.filename = finalFile.fileName
     jobs.set(id, job)
   } catch (error) {
-    logLine(`local yt-dlp download failed: ${error instanceof Error ? error.message : String(error)}`, true)
+    const raw = error instanceof Error ? error.message : String(error)
+    const friendly = classifyError(raw)
+    logLine(`local yt-dlp download failed: ${raw.slice(-600)}`, true)
+    removeJobFiles(id)
     job.status = 'error'
-    job.error = 'Download gagal di server. Platform bisa membatasi permintaan dari IP ini; coba lagi beberapa saat atau pakai link lain.'
+    job.code = friendly.code
+    job.error = friendly.error
     jobs.set(id, job)
   } finally {
     activeJobs.delete(id)
+    const count = (activeByIp.get(ip) || 1) - 1
+    if (count <= 0) activeByIp.delete(ip)
+    else activeByIp.set(ip, count)
   }
 }
 
@@ -248,11 +399,23 @@ function rejectUnauthorized(request, response) {
 
 const server = createServer(async (request, response) => {
   if (request.method === 'GET' && request.url.startsWith('/files/')) {
-    let fileName
+    let parts
     try {
-      fileName = basename(decodeURIComponent(request.url.slice('/files/'.length)))
+      parts = new URL(request.url, 'http://localhost').pathname.split('/').filter(Boolean)
     } catch {
       return send(response, 400, { error: 'Nama file tidak valid.' })
+    }
+    if (parts.length !== 3 || parts[0] !== 'files') return send(response, 404, { error: 'File tidak ditemukan atau sudah kedaluwarsa.' })
+    const token = parts[1]
+    let fileName
+    try {
+      fileName = basename(decodeURIComponent(parts[2]))
+    } catch {
+      return send(response, 400, { error: 'Nama file tidak valid.' })
+    }
+    const entry = fileTokens.get(token)
+    if (!entry || entry.fileName !== fileName || Date.now() - entry.createdAt > FILE_TTL_MS) {
+      return send(response, 404, { error: 'File tidak ditemukan atau sudah kedaluwarsa.' })
     }
     const filePath = join(downloadDir, fileName)
     if (!existsSync(filePath)) return send(response, 404, { error: 'File tidak ditemukan atau sudah kedaluwarsa.' })
@@ -261,30 +424,45 @@ const server = createServer(async (request, response) => {
     response.writeHead(200, {
       'Content-Type': contentType,
       'Content-Disposition': `attachment; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
+      'Cache-Control': 'no-store',
     })
     return createReadStream(filePath).pipe(response)
   }
   if (request.method === 'POST' && request.url === '/api/info') {
     try {
+      if (!allowRate(`info:${clientIp(request)}`, infoRateLimitMax)) {
+        return sendError(response, 429, 'RATE_LIMITED', 'Terlalu banyak permintaan metadata. Coba lagi beberapa saat.')
+      }
       const body = await readBody(request)
       const url = typeof body.url === 'string' ? body.url.trim() : ''
-      if (!isYouTubeUrl(url)) return send(response, 400, { error: 'URL HTTPS YouTube yang valid wajib diisi.' })
-      const raw = await runYtDlp(['--js-runtimes', 'node', '--dump-single-json', '--skip-download', '--no-playlist', url])
+      const platform = platformOf(url)
+      if (!platform) return sendError(response, 400, 'UNSUPPORTED_URL', 'URL HTTPS YouTube, TikTok, atau Instagram yang valid wajib diisi.')
+      const raw = await runYtDlp(['--js-runtimes', 'node', '--dump-single-json', '--skip-download', '--no-playlist', url], { platform })
       const info = JSON.parse(raw)
-      const resolutions = [...new Set((info.formats || [])
+      const formats = Array.isArray(info.formats) ? info.formats : []
+      const heights = formats
         .filter((item) => item.vcodec && item.vcodec !== 'none' && item.height)
         .map((item) => String(item.height))
-        .filter((height) => qualities.has(height)))]
+      if (!heights.length && info.height) heights.push(String(info.height))
+      const resolutions = [...new Set(heights.filter((height) => qualities.has(height)))]
         .sort((a, b) => Number(a) - Number(b))
-      const fps = [...new Set((info.formats || [])
+      const fpsList = formats
         .filter((item) => item.vcodec && item.vcodec !== 'none' && item.fps)
-        .map((item) => Math.round(Number(item.fps))))]
-        .filter((value) => Number.isFinite(value))
+        .map((item) => Math.round(Number(item.fps)))
+      if (!fpsList.length && info.fps) fpsList.push(Math.round(Number(info.fps)))
+      const fps = [...new Set(fpsList)]
+        .filter((value) => [24, 25, 30, 48, 50, 60].includes(value))
         .sort((a, b) => a - b)
-      return send(response, 200, { title: safeFileTitle(info.title || ''), resolutions, fps })
+      if (!resolutions.length) {
+        return sendError(response, 422, 'NO_VIDEO', 'Post ini tidak berisi video yang bisa diunduh.')
+      }
+      return send(response, 200, { title: safeFileTitle(info.title || ''), resolutions, fps, platform })
     } catch (error) {
-      logLine(`local yt-dlp info failed: ${error instanceof Error ? error.message : String(error)}`, true)
-      return send(response, 502, { error: 'Metadata YouTube tidak dapat diambil.' })
+      const raw = error instanceof Error ? error.message : String(error)
+      const friendly = classifyError(raw)
+      logLine(`local yt-dlp info failed: ${raw.slice(-600)}`, true)
+      const status = friendly.code === 'NO_VIDEO' ? 422 : friendly.code === 'UNSUPPORTED_URL' ? 400 : 502
+      return sendError(response, status, friendly.code, friendly.error)
     }
   }
   if (request.method === 'GET' && request.url.startsWith('/api/status')) {
@@ -294,14 +472,17 @@ const server = createServer(async (request, response) => {
     if (!job) return send(response, 404, { error: 'Job tidak ditemukan atau sudah kedaluwarsa.' })
     return send(response, 200, {
       status: job.status,
+      progress: job.progress ?? 0,
       url: job.url || undefined,
       filename: job.filename || undefined,
       error: job.error || undefined,
+      code: job.code || undefined,
     })
   }
   if (request.method !== 'POST' || request.url !== '/api/download') return send(response, 404, { error: 'Route tidak ditemukan.' })
   if (!isAuthorized(request)) return rejectUnauthorized(request, response)
   try {
+    const ip = clientIp(request)
     const body = await readBody(request)
     const url = typeof body.url === 'string' ? body.url.trim() : ''
     const format = body.format === 'audio' || body.downloadMode === 'audio' ? 'audio' : 'video'
@@ -309,19 +490,27 @@ const server = createServer(async (request, response) => {
     const quality = typeof requestedQuality === 'string' && qualities.has(requestedQuality) ? requestedQuality : '720'
     const requestedFps = Number(body.fps)
     const fps = [24, 25, 30, 48, 50, 60].includes(requestedFps) ? requestedFps : 30
-    if (!isAllowedUrl(url)) return send(response, 400, { error: 'URL HTTPS YouTube, TikTok, atau Instagram yang valid wajib diisi.' })
-    if (activeJobs.size >= maxConcurrent) return send(response, 429, { error: 'Server lokal sedang sibuk. Coba lagi.' })
+    const platform = platformOf(url)
+    if (!platform) return sendError(response, 400, 'UNSUPPORTED_URL', 'URL HTTPS YouTube, TikTok, atau Instagram yang valid wajib diisi.')
+    if (!allowRate(ip, rateLimitMax)) {
+      return sendError(response, 429, 'RATE_LIMITED', 'Terlalu banyak permintaan download. Coba lagi beberapa menit lagi.')
+    }
+    if (activeJobs.size >= maxConcurrent) return sendError(response, 429, 'BUSY', 'Server lokal sedang sibuk. Coba lagi.')
+    if ((activeByIp.get(ip) || 0) >= maxPerIp) return sendError(response, 429, 'BUSY', 'Terlalu banyak unduhan berjalan dari jaringan ini. Tunggu sebentar.')
     const id = randomUUID()
     const extension = format === 'audio' ? 'mp3' : 'mp4'
     const outputTemplate = join(downloadDir, `${id}.source.%(ext)s`)
     const outputPath = join(downloadDir, `${id}.${extension}`)
     activeJobs.add(id)
-    jobs.set(id, { status: 'processing', createdAt: Date.now(), url: null, filename: null, error: null })
-    void processDownload({ id, url, quality, fps, format, extension, outputTemplate, outputPath })
+    activeByIp.set(ip, (activeByIp.get(ip) || 0) + 1)
+    jobs.set(id, { status: 'processing', createdAt: Date.now(), url: null, filename: null, error: null, code: null, progress: 0 })
+    void processDownload({ id, ip, url, platform, quality, fps, format, extension, outputTemplate, outputPath })
     return send(response, 202, { status: 'processing', jobId: id })
   } catch (error) {
-    logLine(`local yt-dlp download failed: ${error instanceof Error ? error.message : String(error)}`, true)
-    return send(response, 502, { error: 'Download gagal diproses. Coba lagi beberapa saat lagi.' })
+    const raw = error instanceof Error ? error.message : String(error)
+    logLine(`local yt-dlp download failed: ${raw.slice(-600)}`, true)
+    const friendly = classifyError(raw)
+    return sendError(response, 502, friendly.code, friendly.error)
   }
 })
 

@@ -118,7 +118,7 @@ function buildFormatArgs(kind, quality, fps) {
   ]
 }
 
-async function fetchYouTubeInfo(url) {
+async function fetchMediaInfo(url) {
   const response = await fetch(`${LOCAL_API}/api/info`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Authorization': `Api-Key ${LOCAL_API_KEY}` },
@@ -167,6 +167,8 @@ async function downloadMedia({ dir, url, kind, quality, platform, fps }) {
 
 function friendlyError(message) {
   if (/DISK_FULL/i.test(message)) return 'Ruang penyimpanan server menipis. Coba lagi nanti.'
+  if (/ip address is blocked|blocked from accessing/i.test(message)) return 'Platform memblokir server ini untuk post tersebut. Coba pakai link lain.'
+  if (/no video|tidak berisi video/i.test(message)) return 'Post ini tidak berisi video yang bisa diunduh.'
   if (/TIMEOUT/i.test(message)) return 'Download terlalu lama dan dihentikan.'
   if (/Requested format is not available/i.test(message)) return 'Format tidak tersedia di server. Coba resolusi lain atau pilih Audio MP3.'
   if (/sign in to confirm|not a bot|403/i.test(message)) return 'YouTube menolak permintaan dari server ini (verifikasi bot). Coba lagi beberapa saat atau pakai link lain.'
@@ -321,15 +323,16 @@ async function handleLink(chatId, link, mode) {
   let title = link.platform
   let resolutions = mode === 'audio' ? AUDIO_BITRATES : (link.platform === 'YouTube' ? YT_FALLBACK_RES : IG_TT_RES)
   let fpsList = FPS_DEFAULT
-  if (link.platform === 'YouTube') {
-    try {
-      const info = await fetchYouTubeInfo(link.url)
-      if (info.title) title = info.title
-      if (Array.isArray(info.resolutions) && info.resolutions.length) resolutions = info.resolutions.map((v) => Number(v)).filter(Boolean)
-      if (Array.isArray(info.fps) && info.fps.length) fpsList = info.fps.map((v) => Number(v)).filter(Boolean)
-    } catch (error) {
-      log('info gagal:', error?.message || error)
+  try {
+    const info = await fetchMediaInfo(link.url)
+    if (info.title) title = info.title
+    if (Array.isArray(info.resolutions) && info.resolutions.length) resolutions = info.resolutions.map((v) => Number(v)).filter(Boolean)
+    if (Array.isArray(info.fps) && info.fps.length) {
+      const detected = info.fps.map((v) => Number(v)).filter((v) => [24, 25, 30, 48, 50, 60].includes(v))
+      if (detected.length) fpsList = detected
     }
+  } catch (error) {
+    log('info gagal:', error?.message || error)
   }
   const token = createToken()
   pending.set(token, {

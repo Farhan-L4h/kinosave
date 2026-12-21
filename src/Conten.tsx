@@ -3,6 +3,7 @@ import type { FormEvent } from 'react'
 
 const HISTORY_KEY = 'kinosave_history'
 const MAX_HISTORY = 20
+const TURNSTILE_SITE_KEY = ((import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_TURNSTILE_SITE_KEY || '').trim()
 
 type Platform = 'youtube' | 'tiktok' | 'instagram'
 type Format = 'video' | 'audio'
@@ -110,6 +111,17 @@ export default function KinoSave() {
   }, [])
 
   useEffect(() => {
+    if (!TURNSTILE_SITE_KEY) return
+    if (document.querySelector('script[data-kinosave-turnstile]')) return
+    const script = document.createElement('script')
+    script.src = 'https://challenges.cloudflare.com/turnstile/v0/api.js'
+    script.async = true
+    script.defer = true
+    script.dataset.kinosaveTurnstile = 'true'
+    document.head.appendChild(script)
+  }, [])
+
+  useEffect(() => {
     const value = url.trim()
     if (!value) {
       setIsInfoLoading(false)
@@ -119,20 +131,21 @@ export default function KinoSave() {
       return
     }
     const platform = detectPlatform(value)
-    if (platform !== 'youtube') {
+    if (!platform) {
       setIsInfoLoading(false)
-      setAvailableQualities(platform ? DEFAULT_SOCIAL_QUALITIES : [])
-      setAvailableFps(platform ? DEFAULT_SOCIAL_FPS : [])
-      setInfoProgress(platform ? 100 : 0)
-      if (platform) {
-        setError('')
-        setVideoTitle('')
-      } else {
-        setError('Link tidak valid. Gunakan link HTTPS dari YouTube, TikTok, atau Instagram.')
-      }
+      setAvailableQualities([])
+      setAvailableFps([])
+      setInfoProgress(0)
+      setError('Link tidak valid. Gunakan link HTTPS dari YouTube, TikTok, atau Instagram.')
       return
     }
-    const timer = window.setTimeout(() => { void loadAvailableQualities(value) }, 450)
+    setError('')
+    if (platform !== 'youtube') {
+      setAvailableQualities(DEFAULT_SOCIAL_QUALITIES)
+      setAvailableFps(DEFAULT_SOCIAL_FPS)
+      setInfoProgress(20)
+    }
+    const timer = window.setTimeout(() => { void loadAvailableQualities(value, platform) }, 450)
     return () => window.clearTimeout(timer)
   // Metadata lookup runs after URL changes, with debounce to avoid duplicate requests.
   // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -140,28 +153,52 @@ export default function KinoSave() {
 
   const detectedPlatform = useMemo(() => detectPlatform(url.trim()), [url])
 
-  async function loadAvailableQualities(value: string) {
-    if (detectPlatform(value) !== 'youtube') {
-      setAvailableQualities([])
-      return
-    }
+  async function loadAvailableQualities(value: string, platform: Platform) {
     setIsInfoLoading(true)
     setInfoProgress(18)
+    const fallbackSocial = () => {
+      setAvailableQualities(DEFAULT_SOCIAL_QUALITIES)
+      setAvailableFps(DEFAULT_SOCIAL_FPS)
+      setInfoProgress(100)
+    }
     try {
       const response = await fetch('/api/info', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ url: value }),
       })
-      const data = await response.json() as { title?: unknown; resolutions?: unknown; fps?: unknown }
-      if (!response.ok || !Array.isArray(data.resolutions) || data.resolutions.length === 0) return
+      const data = await response.json().catch(() => ({})) as {
+        title?: unknown
+        resolutions?: unknown
+        fps?: unknown
+        error?: unknown
+        code?: unknown
+      }
+      if (!response.ok) {
+        const message = typeof data.error === 'string' ? data.error : 'Metadata media gagal dimuat.'
+        const fatal = platform !== 'youtube' && ['NO_VIDEO', 'UNAVAILABLE', 'UNSUPPORTED_URL'].includes(String(data.code || ''))
+        if (platform === 'youtube' || fatal) {
+          setAvailableQualities([])
+          setAvailableFps([])
+          setError(message)
+          addDebugLog(`Metadata gagal: ${message}`)
+        } else {
+          fallbackSocial()
+          setError('')
+          addDebugLog(`Metadata ${PLATFORM_LABELS[platform]} tidak tersedia; memakai pilihan default.`)
+        }
+        return
+      }
       if (typeof data.title === 'string') setVideoTitle(data.title)
-      const next = data.resolutions
-        .filter((item): item is string => typeof item === 'string')
-        .filter((item): item is Quality => ['360', '480', '720', '1080', '1440', '2160'].includes(item as Quality))
-      const nextFps = Array.isArray(data.fps)
+      const next = Array.isArray(data.resolutions)
+        ? data.resolutions
+          .filter((item): item is string => typeof item === 'string')
+          .filter((item): item is Quality => ['360', '480', '720', '1080', '1440', '2160'].includes(item as Quality))
+        : []
+      const parsedFps = Array.isArray(data.fps)
         ? data.fps.filter((item): item is Fps => [24, 25, 30, 48, 50, 60].includes(item as Fps))
         : []
+      const nextFps = parsedFps.length ? parsedFps : (platform !== 'youtube' ? DEFAULT_SOCIAL_FPS : [])
       if (next.length > 0) {
         setAvailableQualities(next)
         setAvailableFps(nextFps)
@@ -169,10 +206,19 @@ export default function KinoSave() {
         setInfoProgress(100)
         if (!next.includes(quality)) setQuality(next[next.length - 1])
         addDebugLog(`Metadata berhasil: judul="${typeof data.title === 'string' ? data.title : 'tanpa judul'}"; resolusi=${next.map((item) => `${item}p`).join(', ')}.`)
+      } else if (platform !== 'youtube') {
+        fallbackSocial()
       }
     } catch {
-      setAvailableQualities([])
-      setInfoProgress(0)
+      if (platform === 'youtube') {
+        setAvailableQualities([])
+        setAvailableFps([])
+        setError('Metadata media gagal dimuat. Coba lagi.')
+      } else {
+        fallbackSocial()
+        setError('')
+      }
+      setInfoProgress(platform === 'youtube' ? 0 : 100)
       addDebugLog('Metadata gagal: resolusi media belum tersedia.')
     } finally {
       setIsInfoLoading(false)
@@ -214,7 +260,7 @@ export default function KinoSave() {
     saveHistory(updated)
   }
 
-  async function waitForJob(jobId: string, signal: AbortSignal) {
+  async function waitForJob(jobId: string, signal: AbortSignal, platform: Platform) {
     const deadline = Date.now() + 15 * 60 * 1000
     while (Date.now() < deadline) {
       if (signal.aborted) throw new DOMException('Download dibatalkan.', 'AbortError')
@@ -224,6 +270,11 @@ export default function KinoSave() {
       if (statusResponse.status === 404) throw new Error('Job download tidak ditemukan di server. Coba lagi.')
       if (!statusResponse.ok) throw new Error(typeof statusData.error === 'string' ? statusData.error : 'Status download sedang tidak tersedia.')
       if (statusData.status === 'error') throw new Error(typeof statusData.error === 'string' ? statusData.error : 'Download gagal di server.')
+      if (typeof statusData.progress === 'number' && Number.isFinite(statusData.progress)) {
+        const reported = Math.max(0, Math.min(100, Math.round(statusData.progress)))
+        setProgress((current) => Math.max(current, Math.min(95, Math.round(10 + reported * 0.82))))
+        if (reported > 0) setProgressLabel(`Mengunduh ${PLATFORM_LABELS[platform]}... ${reported}%`)
+      }
       if (statusData.status === 'done' && typeof statusData.url === 'string') {
         return { url: statusData.url, filename: typeof statusData.filename === 'string' ? statusData.filename : undefined }
       }
@@ -231,8 +282,8 @@ export default function KinoSave() {
     throw new Error('Waktu proses download habis. Coba lagi.')
   }
 
-  async function handleSubmit(event: FormEvent) {
-    event.preventDefault()
+  async function handleSubmit(event?: FormEvent) {
+    event?.preventDefault()
     resetFeedback()
     const normalizedUrl = url.trim()
     const platform = detectPlatform(normalizedUrl)
@@ -269,8 +320,7 @@ export default function KinoSave() {
         setProgress((current) => {
           if (current >= 88) return current
           if (polling) {
-            setProgressLabel('Memantau proses download di server...')
-            return Math.min(current + 1, 88)
+            return Math.min(current + 1, 40)
           }
           if (current < 35) setProgressLabel(`Mengambil metadata ${PLATFORM_LABELS[platform]}...`)
           else if (current < 70) setProgressLabel(format === 'video' ? 'Mengunduh dan menggabungkan media...' : 'Mengunduh dan menyiapkan MP3...')
@@ -279,10 +329,13 @@ export default function KinoSave() {
         })
       }, 900)
       addDebugLog('Mengirim request POST /api/download ke backend.')
+      const turnstileToken = TURNSTILE_SITE_KEY
+        ? (document.querySelector('[name="cf-turnstile-response"]') as HTMLInputElement | null)?.value || ''
+        : ''
       const response = await fetch('/api/download', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: normalizedUrl, quality, fps, format }),
+        body: JSON.stringify({ url: normalizedUrl, quality, fps, format, ...(turnstileToken ? { turnstileToken } : {}) }),
         signal: controller.signal,
       })
       const data = await response.json().catch(() => ({}))
@@ -296,7 +349,7 @@ export default function KinoSave() {
       if (!downloadUrl && data.status === 'processing' && typeof data.jobId === 'string') {
         polling = true
         addDebugLog(`Job ${data.jobId} berjalan di server; mulai polling status.`)
-        const job = await waitForJob(data.jobId, controller.signal)
+        const job = await waitForJob(data.jobId, controller.signal, platform)
         downloadUrl = job.url
         providerFilename = job.filename || ''
       }
@@ -320,6 +373,7 @@ export default function KinoSave() {
         : requestError instanceof Error ? requestError.message : 'Terjadi kesalahan. Coba lagi.'
       addDebugLog(`Request gagal: ${message}`)
       setError(message)
+      if (TURNSTILE_SITE_KEY) (window as unknown as { turnstile?: { reset?: () => void } }).turnstile?.reset?.()
     } finally {
       if (progressTimer !== undefined) window.clearInterval(progressTimer)
       setCancelController(null)
@@ -424,12 +478,17 @@ export default function KinoSave() {
                   <strong>{detectedPlatform ? PLATFORM_LABELS[detectedPlatform] : 'WAITING...'}</strong>
                 </div>
               </div>
+              {TURNSTILE_SITE_KEY && !isLoading && (
+                <div className="turnstile-wrap">
+                  <div className="cf-turnstile" data-sitekey={TURNSTILE_SITE_KEY} data-theme="dark" />
+                </div>
+              )}
               <button className="primary-button submit-button" type={isLoading ? 'button' : 'submit'} onClick={isLoading ? () => cancelController?.abort() : undefined} disabled={isInfoLoading || (!isLoading && Boolean(url.trim()) && detectedPlatform === 'youtube' && availableQualities.length === 0)}>
                 {isLoading ? 'CANCEL DOWNLOAD' : isInfoLoading ? <><span className="button-loader" aria-hidden="true" /> LOADING MEDIA...</> : 'PROCESS LINK'} {!isLoading && <span aria-hidden="true">↗</span>}
               </button>
               {isInfoLoading && (
                 <div className="progress-area" role="status" aria-live="polite">
-                  <div className="progress-meta"><span>Mengambil metadata YouTube...</span><strong>{infoProgress}%</strong></div>
+                  <div className="progress-meta"><span>Mengambil metadata {detectedPlatform ? PLATFORM_LABELS[detectedPlatform] : 'media'}...</span><strong>{infoProgress}%</strong></div>
                   <div className="progress-track"><div className="progress-fill" style={{ width: `${infoProgress}%` }} /></div>
                   <small>Menyiapkan pilihan format dan resolusi.</small>
                 </div>
@@ -442,7 +501,14 @@ export default function KinoSave() {
                 </div>
               )}
               {notice && <p className="notice" role="status">{notice}</p>}
-              {error && <p className="error-message" role="alert">{error}</p>}
+              {error && (
+                <div className="error-actions">
+                  <p className="error-message" role="alert">{error}</p>
+                  {!isLoading && detectedPlatform && !(detectedPlatform === 'youtube' && availableQualities.length === 0) && (
+                    <button className="secondary-button retry-button" type="button" onClick={() => { void handleSubmit() }}>COBA LAGI</button>
+                  )}
+                </div>
+              )}
               {result && (
                 <div className="result-box">
                   <div>

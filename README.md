@@ -204,10 +204,10 @@ Kontrak API singkat:
 
 | Endpoint | Keterangan |
 | --- | --- |
-| `POST /api/info` | Metadata video: judul, daftar resolusi, daftar fps |
+| `POST /api/info` | Metadata video (YouTube/TikTok/Instagram): judul, daftar resolusi, daftar fps |
 | `POST /api/download` | Mulai job download, balas `202 { status, jobId, logs }` |
 | `GET /api/status?job=<id>` | Status job: `processing` / `done` / `error` |
-| `GET /files/<nama-file>` | Stream file media hasil download |
+| `GET /files/<token>/<nama-file>` | Stream file media hasil download; token acak berlaku 1 jam |
 
 ## Production environment
 
@@ -216,6 +216,11 @@ Configure these Vercel environment variables:
 ```env
 MEDIA_PROVIDER_URL=https://api-kinosave.han06.web.id/api/download
 MEDIA_PROVIDER_API_KEY=<same key as LOCAL_DOWNLOAD_API_KEY>
+# opsional:
+# RATE_LIMIT_MAX=12
+# RATE_LIMIT_WINDOW_MS=600000
+# TURNSTILE_SECRET_KEY=<Cloudflare Turnstile secret>
+# VITE_TURNSTILE_SITE_KEY=<Cloudflare Turnstile site key>
 ```
 
 The downloader uses:
@@ -223,6 +228,15 @@ The downloader uses:
 ```env
 PUBLIC_BASE_URL=https://api-kinosave.han06.web.id
 LOCAL_DOWNLOAD_API_KEY=<secret key>
+# opsional:
+# MAX_CONCURRENT=2
+# MAX_ACTIVE_PER_IP=2
+# MAX_DURATION=1800
+# MAX_FILE_BYTES=314572800
+# RATE_LIMIT_MAX=12
+# INFO_RATE_LIMIT_MAX=40
+# INSTAGRAM_COOKIES_FILE=/root/.kinosave/instagram-cookies.txt
+# TIKTOK_COOKIES_FILE=/root/.kinosave/tiktok-cookies.txt
 ```
 
 Never commit API keys, cookies, or local environment files.
@@ -325,3 +339,17 @@ diabaikan monitor; alert identik di-dedupe 30 menit.
 IG/TikTok 1080/720/480/360) → pilih resolusi → bubble FPS (YT dari info,
 lainnya 60/30) → pilih FPS → job antrean → file dikirim (≤ 48 MB).
 Audio: 320/192/128 kbps.
+
+## Update keamanan & operasional (v1.3)
+
+- Rate limit per IP di adapter Vercel dan provider (default 12 download / 10 menit, 40 metadata / 10 menit), plus batas job aktif per IP (2).
+- Batas durasi YouTube 30 menit (`MAX_DURATION`) dan batas ukuran hasil `MAX_FILE_BYTES` (default 300 MB).
+- Verifikasi Cloudflare Turnstile opsional: isi `TURNSTILE_SECRET_KEY` di Vercel dan `VITE_TURNSTILE_SITE_KEY` saat build.
+- URL file memakai token acak (`/files/<token>/<nama>`) dan berlaku 1 jam; file job gagal dihapus.
+- `/api/info` kini mendukung YouTube, TikTok, dan Instagram. Web menampilkan judul/resolusi asli; bila metadata sosial gagal, web memakai pilihan default.
+- Progress download nyata dari yt-dlp terbaca di status job (`progress` 0-100) dan tampil di web; tombol **COBA LAGI** muncul saat gagal.
+- Error per platform dibedakan (blokir IP, bot-check, butuh login, tanpa video, terlalu panjang, terlalu besar, format tidak tersedia).
+- Monitor VPS mengecek cookies YouTube (SID, `__Secure-1PSID`, `LOGIN_INFO`, umur > 21 hari) dan uji metadata YouTube/TikTok/Instagram tiap 30 menit, dengan alert Telegram.
+- Cleanup harian mengirim laporan pemakaian ke Telegram (downloads, temp bot, log, total `/opt/kinosave`, disk bebas).
+- Autostart VPS dipasang di `/etc/profile.d/kinosave-autostart.sh` sebagai cadangan selain `/root/.profile` (VPS memakai tini, tanpa systemd). `kinosave-ctl restart-api` untuk restart provider saja.
+- Terminal persisten: jalankan `kinosave-term` (tmux session `kinosave`) agar pekerjaan panjang tetap hidup walau SSH putus.

@@ -16,6 +16,15 @@ const SERVICES = ['api', 'bot', 'tunnel']
 const ERROR_RE = /(error|fatal|panic|exception|traceback|unhandled|econnrefused|etimedout|eai_again|out of memory|oom|killed|segfault|gagal|crash|failed|status 5\d\d|-> 5\d\d|\bERR\b)/i
 const IGNORE_RE = /(polling conflict|409|getUpdates: Conflict|polling error:.*(fetch failed|timeout|abort|econn|etimedout|eai_again|socket)|polling jaringan terganggu)/i
 const DEDUPE_WINDOW_MS = 30 * 60 * 1000
+const LOCAL_API = process.env.LOCAL_API || `http://127.0.0.1:${process.env.PORT || 9001}`
+const LOCAL_API_KEY = (process.env.LOCAL_DOWNLOAD_API_KEY || process.env.MEDIA_PROVIDER_API_KEY || '').trim()
+const COOKIES_FILE = (process.env.COOKIES_FILE || '/root/.kinosave/cookies.txt').trim()
+const COOKIE_MAX_AGE_DAYS = Number(process.env.COOKIE_MAX_AGE_DAYS || 21)
+const HEALTH_TARGETS = [
+  { key: 'youtube', name: 'YouTube', url: 'https://www.youtube.com/watch?v=Ws_R9j2wfig' },
+  { key: 'tiktok', name: 'TikTok', url: 'https://www.tiktok.com/@tiktok/video/7106594312292453675' },
+  { key: 'instagram', name: 'Instagram', url: 'https://www.instagram.com/reel/Dfjx7zNBeyD/' },
+]
 
 function log(...args) { console.log(new Date().toISOString(), ...args) }
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)) }
@@ -169,6 +178,86 @@ async function checkResources() {
   } catch {}
 }
 
+// ---------- Platform + cookies health ----------
+const healthState = new Map()
+const healthAlertAt = new Map()
+let lastCookieAlertAt = 0
+let cookieProblem = null
+
+async function checkPlatforms() {
+  for (const target of HEALTH_TARGETS) {
+    let ok = false
+    let detail = ''
+    try {
+      const headers = { 'Content-Type': 'application/json' }
+      if (LOCAL_API_KEY) headers.Authorization = `Api-Key ${LOCAL_API_KEY}`
+      const res = await fetch(`${LOCAL_API}/api/info`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ url: target.url }),
+        signal: AbortSignal.timeout(35000),
+      })
+      const data = await res.json().catch(() => ({}))
+      ok = res.ok && Array.isArray(data.resolutions) && data.resolutions.length > 0
+      if (!ok) detail = data.error || `HTTP ${res.status}`
+    } catch (error) {
+      detail = error?.message || 'fetch gagal'
+    }
+    const prev = healthState.get(target.key)
+    healthState.set(target.key, ok)
+    if (!ok) {
+      const last = healthAlertAt.get(target.key) || 0
+      if (Date.now() - last > DEDUPE_WINDOW_MS) {
+        healthAlertAt.set(target.key, Date.now())
+        await send(`🚨 KinoSave: cek ${target.name} gagal. ${sanitize(detail).slice(0, 200)}`)
+        log(`health ${target.key} gagal: ${detail}`)
+      }
+    } else if (prev === false) {
+      healthAlertAt.delete(target.key)
+      await send(`✅ KinoSave: ${target.name} kembali normal.`)
+      log(`health ${target.key} normal`)
+    }
+  }
+}
+
+async function checkCookieHealth() {
+  let issue = null
+  try {
+    const content = readFileSync(COOKIES_FILE, 'utf8')
+    const names = new Set()
+    for (const line of content.split(/\r?\n/)) {
+      if (!line || line.startsWith('#')) continue
+      const parts = line.split('\t')
+      names.add(parts.length >= 7 ? parts[5] : parts[0])
+    }
+    const missing = ['SID', '__Secure-1PSID', 'LOGIN_INFO'].filter((name) => !names.has(name))
+    if (missing.length) {
+      issue = `cookies YouTube tidak lengkap (kurang ${missing.join(', ')})`
+    } else {
+      const ageDays = (Date.now() - statSync(COOKIES_FILE).mtimeMs) / 86400000
+      if (ageDays > COOKIE_MAX_AGE_DAYS) {
+        issue = `cookies YouTube sudah berumur ${Math.round(ageDays)} hari; sebaiknya ekspor ulang`
+      }
+    }
+  } catch {
+    issue = 'file cookies YouTube tidak ditemukan'
+  }
+  if (!issue) {
+    if (cookieProblem) {
+      await send('✅ KinoSave: cookies YouTube valid kembali.')
+      log('cookies YouTube valid')
+    }
+    cookieProblem = null
+    return
+  }
+  if (cookieProblem !== issue && Date.now() - lastCookieAlertAt > DEDUPE_WINDOW_MS) {
+    lastCookieAlertAt = Date.now()
+    cookieProblem = issue
+    await send(`🍪 KinoSave: ${issue}. Ekspor ulang cookies login lengkap (SID, __Secure-1PSID, LOGIN_INFO) ke ${COOKIES_FILE}.`)
+    log(`cookie issue: ${issue}`)
+  }
+}
+
 // ---------- Main ----------
 async function main() {
   try {
@@ -185,6 +274,8 @@ async function main() {
     await flushLogs()
     if (tick % 2 === 0) await checkServices().catch((error) => log('checkServices error:', error?.message || error))
     if (tick % 12 === 0) await checkResources().catch((error) => log('checkResources error:', error?.message || error))
+    if (tick === 13 || tick % 360 === 0) await checkPlatforms().catch((error) => log('checkPlatforms error:', error?.message || error))
+    if (tick === 14 || tick % 720 === 0) await checkCookieHealth().catch((error) => log('checkCookieHealth error:', error?.message || error))
     await sleep(5000)
   }
 }

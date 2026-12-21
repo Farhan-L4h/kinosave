@@ -1,0 +1,3 @@
+#!/bin/sh
+# Buka shell persisten di tmux; sesi tetap hidup walau koneksi SSH putus.
+exec tmux new-session -A -s kinosave

@@ -47,6 +47,10 @@ watchdog_alive() {
   [ -f "$WATCHDOG_LOCK" ] && ! flock -n "$WATCHDOG_LOCK" true 2>/dev/null
 }
 
+watchdog_pid_alive() {
+  [ -f "$WATCHDOG_PID" ] && kill -0 "$(cat "$WATCHDOG_PID" 2>/dev/null)" 2>/dev/null
+}
+
 run_cleanup() {
   "$APP_DIR/bin/cleanup.sh" >/dev/null 2>&1 || true
   date +%s > "$LAST_CLEANUP"
@@ -74,10 +78,14 @@ watchdog_main() {
 }
 
 start_watchdog() {
-  if watchdog_alive; then return 0; fi
+  if watchdog_alive && watchdog_pid_alive; then return 0; fi
+  if watchdog_alive; then stop_watchdog; sleep 1; fi
   rm -f "$WATCHDOG_PID"
   nohup "$0" _watchdog >> "$LOG_DIR/watchdog.log" 2>&1 < /dev/null &
-  sleep 1
+  for _ in 1 2 3 4 5 6 7 8 9 10; do
+    sleep 0.5
+    watchdog_pid_alive && break
+  done
   ensure_all
 }
 
@@ -116,7 +124,7 @@ stop_all() {
 }
 
 status_all() {
-  if watchdog_alive; then echo "watchdog: RUN (pid $(cat "$WATCHDOG_PID" 2>/dev/null || echo '?'))"; else echo "watchdog: STOP"; fi
+  if watchdog_alive && watchdog_pid_alive; then echo "watchdog: RUN (pid $(cat "$WATCHDOG_PID" 2>/dev/null || echo '?'))"; else echo "watchdog: STOP"; fi
   for name in api bot monitor tunnel; do
     if is_running "$name"; then echo "$name: RUN (pid $(cat "$RUN_DIR/$name.pid"))"; else echo "$name: STOP"; fi
   done
@@ -129,11 +137,12 @@ case "${1:-status}" in
   restart) stop_all; start_watchdog; status_all ;;
   status) status_all ;;
   ensure) ensure_all ;;
+  restart-api) stop_one api; ensure_one api node "$APP_DIR/deploy/ytdlp/server.mjs"; status_all ;;
   cleanup) run_cleanup; echo "cleanup selesai"; status_all ;;
   _watchdog) watchdog_main ;;
   autostart)
     # Dipanggil dari /root/.profile (boot sandbox / login SSH). Tidak mencetak apa pun.
     start_watchdog >/dev/null 2>&1
     ;;
-  *) echo "Pakai: kinosave-ctl start|stop|restart|status"; exit 1 ;;
+  *) echo "Pakai: kinosave-ctl start|stop|restart|status|restart-api|cleanup"; exit 1 ;;
 esac

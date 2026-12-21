@@ -452,3 +452,13 @@ monitor; alert identik di-dedupe 30 menit.
 9. **Tes kecil** — setelah ubah, jalankan `node --check`, build, curl endpoint;
    jangan jalankan suite besar.
 10. **Bahasa** — balas user dalam Bahasa Indonesia, singkat.
+
+### Update v1.3 — keamanan, observability, dan operasional
+
+- **Anti-abuse**: rate limit per IP di adapter Vercel (`RATE_LIMIT_MAX`, default 12/10 menit) dan provider (download + metadata), batas job aktif per IP 2, batas ukuran file `MAX_FILE_BYTES` (default 300 MB), filter durasi YouTube `MAX_DURATION` (default 1800 detik). Turnstile opsional lewat `TURNSTILE_SECRET_KEY` + `VITE_TURNSTILE_SITE_KEY`.
+- **File aman**: URL hasil memakai token acak 48 hex (`/files/<token>/<nama>`), kedaluwarsa 1 jam; file job gagal dihapus.
+- **Metadata & error**: `/api/info` melayani YouTube, TikTok, Instagram. Error diklasifikasikan (`IP_BLOCKED`, `BOT_CHECK`, `LOGIN_REQUIRED`, `NO_VIDEO`, `TOO_LONG`, `FILE_TOO_LARGE`, `FORMAT_UNAVAILABLE`, `UNAVAILABLE`, `UNSUPPORTED_URL`, `RATE_LIMITED`, `BUSY`).
+- **Web**: progress unduhan nyata dari status job, tombol COBA LAGI, metadata sosial dengan fallback kualitas default.
+- **Monitor VPS**: cek cookies YouTube tiap 1 jam (kelengkapan + umur) dan uji metadata 3 platform tiap 30 menit; alert Telegram dengan dedupe 30 menit.
+- **Cleanup**: laporan harian ke Telegram berisi ukuran downloads, temp bot, log, total `/opt/kinosave`, dan disk bebas.
+- **Autostart & terminal**: hook `/etc/profile.d/kinosave-autostart.sh` + `/etc/bash.bashrc` (VPS tanpa systemd), `kinosave-term` (tmux) untuk sesi persisten, dan `kinosave-ctl restart-api`.

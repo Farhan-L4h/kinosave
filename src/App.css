@@ -126,3 +126,18 @@ select:disabled { color: #777; opacity: .7; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition-duration: .01ms !important; animation-duration: .01ms !important; }
 }
+
+.error-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+.retry-button {
+  cursor: pointer;
+}
+
+.turnstile-wrap {
+  margin: 12px 0;
+}
