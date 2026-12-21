@@ -124,15 +124,15 @@ async function runYtDlp(args) {
       throw new Error('YouTube meminta verifikasi bot. Tambahkan cookies ke ' + cookiesFile + ' lalu coba lagi.')
     }
     if (isBotCheck) {
-      logLine('yt-dlp ditolak bot-check; mencoba ulang dengan player client tv_embedded + cookies.')
+      logLine('yt-dlp ditolak bot-check; mencoba ulang dengan player client mweb,web_embedded,tv_simply,android_vr + cookies.')
       const url = fullArgs[fullArgs.length - 1]
-      const retryArgs = [...fullArgs.slice(0, -1), '--extractor-args', 'youtube:player_client=tv_embedded', url]
+      const retryArgs = [...fullArgs.slice(0, -1), '--extractor-args', 'youtube:player_client=mweb,web_embedded,tv_simply,android_vr', url]
       return await runCommand('yt-dlp', retryArgs)
     }
     if (!message.includes('403')) throw error
-    logLine('yt-dlp ditolak 403; mencoba ulang dengan player client tv_embedded.')
+    logLine('yt-dlp ditolak 403; mencoba ulang dengan player client mweb,web_embedded,tv_simply,android_vr.')
     const url = fullArgs[fullArgs.length - 1]
-    const retryArgs = [...fullArgs.slice(0, -1), '--extractor-args', 'youtube:player_client=tv_embedded', url]
+    const retryArgs = [...fullArgs.slice(0, -1), '--extractor-args', 'youtube:player_client=mweb,web_embedded,tv_simply,android_vr', url]
     return await runCommand('yt-dlp', retryArgs)
   }
 }

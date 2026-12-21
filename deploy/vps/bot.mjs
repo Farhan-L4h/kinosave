@@ -150,7 +150,7 @@ async function downloadMedia({ dir, url, kind, quality, platform, fps }) {
   } catch (error) {
     const message = String(error?.message || '')
     if (platform === 'YouTube' && /403|sign in to confirm|not a bot/i.test(message)) {
-      result = await runOnce(['--extractor-args', 'youtube:player_client=tv_embedded'])
+      result = await runOnce(['--extractor-args', 'youtube:player_client=mweb,web_embedded,tv_simply,android_vr'])
     } else throw error
   }
   const lines = result.stdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)

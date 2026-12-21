@@ -280,7 +280,9 @@ diabaikan monitor; alert identik di-dedupe 30 menit.
 ### Cookies YouTube (v1.2)
 
 Jika provider mendapat error "Sign in to confirm you're not a bot":
-1. Ekspor cookies YouTube (Netscape format) ke file.
+1. Ekspor cookies YouTube (Netscape format) dari browser yang sudah login akun
+   YouTube (file harus memuat `SID`, `__Secure-1PSID`, dan `LOGIN_INFO`; cookies
+   tanpa itu tidak cukup).
 2. Salin ke `/root/.kinosave/cookies.txt` di VPS.
 3. Set env `COOKIES_FILE=/root/.kinosave/cookies.txt` (opsional, default sudah benar).
 4. Restart provider: `kinosave-ctl restart`.

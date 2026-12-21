@@ -358,8 +358,11 @@ ada.
 - YouTube "Sign in to confirm you're not a bot": provider kini memakai cookies dari
   `COOKIES_FILE` (default `/root/.kinosave/cookies.txt`) via flag `--cookies`.
   Jika cookies tidak ada, error yang jelas dikembalikan. Jika bot-check tetap
-  muncul, retry dengan `player_client=tv_embedded`. Salin cookies YouTube (Netscape
-  format) ke `/root/.kinosave/cookies.txt` lalu restart provider.
+  muncul, retry dengan `player_client=mweb,web_embedded,tv_simply,android_vr`
+  (`tv_embedded` sudah tidak didukung yt-dlp 2026.12+). Cookies harus hasil ekspor
+  sesi YouTube yang sudah login (wajib ada `SID`/`__Secure-1PSID`/`LOGIN_INFO`);
+  cookies tanpa itu tidak cukup. Salin cookies YouTube (Netscape format) ke
+  `/root/.kinosave/cookies.txt` lalu restart provider.
 - Format selector diperluas dengan fallback `.../best[height<=...]/best` agar
   TikTok/IG yang tidak punya format terpisah tetap bisa diunduh.
 - Monitor: `polling error: fetch failed` adalah error jaringan sementara; bot
