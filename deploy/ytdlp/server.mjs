@@ -257,9 +257,10 @@ const server = createServer(async (request, response) => {
     const filePath = join(downloadDir, fileName)
     if (!existsSync(filePath)) return send(response, 404, { error: 'File tidak ditemukan atau sudah kedaluwarsa.' })
     const contentType = fileName.endsWith('.mp3') ? 'audio/mpeg' : 'video/mp4'
+    const asciiName = fileName.replace(/[^A-Za-z0-9 .()_-]+/g, '_')
     response.writeHead(200, {
       'Content-Type': contentType,
-      'Content-Disposition': `attachment; filename="${fileName}"`,
+      'Content-Disposition': `attachment; filename="${asciiName}"; filename*=UTF-8''${encodeURIComponent(fileName)}`,
     })
     return createReadStream(filePath).pipe(response)
   }
