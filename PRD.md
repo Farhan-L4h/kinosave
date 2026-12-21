@@ -364,6 +364,13 @@ ada.
   TikTok/IG yang tidak punya format terpisah tetap bisa diunduh.
 - Monitor: `polling error: fetch failed` adalah error jaringan sementara; bot
   harus retry dengan backoff dan monitor tidak perlu alert untuk error ini.
+- Anti-spam alert (v1.2): bot melakukan retry backoff eksponensial (2 s s/d
+  30 s) untuk error jaringan polling dan hanya mencatat log ringkas berkala
+  tanpa kata kunci error; monitor mengabaikan baris polling sementara dan
+  melakukan dedupe alert yang sama selama 30 menit. Sumber bot/monitor/ctl
+  ada di `deploy/vps/`.
+- Format bot juga memakai fallback `.../best[height<=...]/best` dan pesan
+  ramah untuk `Requested format is not available`.
 
 - Bug: setelah job async selesai, `handleSubmit` di `src/Conten.tsx` memakai
   `data.downloadUrl` (undefined) alih-alih `downloadUrl` hasil polling, sehingga
@@ -408,6 +415,8 @@ resolusi (mode video default), `/status`, `/id`. Link kosong tanpa mode → menu
 `monitor.mjs` tail log `api/bot/tunnel/alerts`, alert ke `ALERT_CHAT_ID` bila
 error/crash/disk < 3.5 GB/cgroup mem > 90%, throttled. "Server mati" notice
 dikirim saat boot (uptime < 600 s). Tidak ada dead-man's switch eksternal.
+Error jaringan polling bot (`fetch failed`, timeout, ECONNRESET, dll.) diabaikan
+monitor; alert identik di-dedupe 30 menit.
 
 ---
 

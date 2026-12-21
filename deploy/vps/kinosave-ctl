@@ -1,0 +1,123 @@
+#!/usr/bin/env bash
+# KinoSave service control + watchdog (API, Telegram bot, monitor, Cloudflare tunnel)
+set -u
+export PATH=/opt/kinosave/node/bin:/usr/local/bin:/usr/bin:/bin
+APP_DIR=/opt/kinosave
+ENV_FILE=/opt/kinosave/kinosave.env
+LOG_DIR=/var/log/kinosave
+RUN_DIR=/run/kinosave
+WATCHDOG_PID="$RUN_DIR/watchdog.pid"
+WATCHDOG_LOCK="$RUN_DIR/watchdog.lock"
+BOT_FLAG="$APP_DIR/bot/enabled"
+MAX_LOG_BYTES=2097152
+mkdir -p "$LOG_DIR" "$RUN_DIR" /var/tmp/kinosave-bot /opt/kinosave/downloads
+if [ -f "$ENV_FILE" ]; then set -a; . "$ENV_FILE"; set +a; fi
+
+is_running() { [ -f "$RUN_DIR/$1.pid" ] && kill -0 "$(cat "$RUN_DIR/$1.pid")" 2>/dev/null; }
+
+start_one() {
+  name=$1; shift
+  if is_running "$name"; then return 0; fi
+  local log="$LOG_DIR/$name.log" size
+  size=$(stat -c %s "$log" 2>/dev/null || echo 0)
+  if [ "$size" -gt "$MAX_LOG_BYTES" ]; then : > "$log"; fi
+  cd "$APP_DIR" || return 1
+  echo "$(date -u +%FT%TZ) [watchdog] start $name" >> "$log"
+  nohup "$@" >> "$log" 2>&1 < /dev/null 9>&- &
+  echo $! > "$RUN_DIR/$name.pid"
+}
+
+ensure_one() {
+  local name=$1; shift
+  is_running "$name" && return 0
+  start_one "$name" "$@"
+}
+
+ensure_all() {
+  ensure_one api node "$APP_DIR/deploy/ytdlp/server.mjs"
+  if [ -f "$BOT_FLAG" ]; then
+    ensure_one bot node "$APP_DIR/bot/bot.mjs"
+    ensure_one monitor node "$APP_DIR/bot/monitor.mjs"
+  fi
+  ensure_one tunnel cloudflared tunnel --config /root/.cloudflared/config.yml run
+}
+
+watchdog_alive() {
+  [ -f "$WATCHDOG_LOCK" ] && ! flock -n "$WATCHDOG_LOCK" true 2>/dev/null
+}
+
+watchdog_main() {
+  exec 9>"$WATCHDOG_LOCK" || exit 1
+  flock -n 9 || exit 0
+  echo $$ > "$WATCHDOG_PID"
+  trap 'rm -f "$WATCHDOG_PID"; exit 0' TERM INT
+  while true; do
+    ensure_all
+    sleep 10 &
+    wait $!
+  done
+}
+
+start_watchdog() {
+  if watchdog_alive; then return 0; fi
+  rm -f "$WATCHDOG_PID"
+  nohup "$0" _watchdog >> "$LOG_DIR/watchdog.log" 2>&1 < /dev/null &
+  sleep 1
+  ensure_all
+}
+
+stop_one() {
+  local name=$1 pid
+  if is_running "$name"; then
+    pid=$(cat "$RUN_DIR/$name.pid")
+    pkill -TERM -P "$pid" 2>/dev/null
+    kill -TERM "$pid" 2>/dev/null
+    sleep 1
+    pkill -KILL -P "$pid" 2>/dev/null
+    kill -KILL "$pid" 2>/dev/null
+    echo "$name dihentikan"
+  fi
+  rm -f "$RUN_DIR/$name.pid"
+}
+
+stop_watchdog() {
+  local pid
+  if [ -f "$WATCHDOG_PID" ]; then
+    pid=$(cat "$WATCHDOG_PID")
+    kill -TERM "$pid" 2>/dev/null
+    sleep 1
+    kill -KILL "$pid" 2>/dev/null
+  fi
+  pkill -f 'kinosave-ctl _watchdog' 2>/dev/null
+  rm -f "$WATCHDOG_PID"
+}
+
+stop_all() {
+  stop_watchdog
+  stop_one tunnel
+  stop_one monitor
+  stop_one bot
+  stop_one api
+}
+
+status_all() {
+  if watchdog_alive; then echo "watchdog: RUN (pid $(cat "$WATCHDOG_PID" 2>/dev/null || echo '?'))"; else echo "watchdog: STOP"; fi
+  for name in api bot monitor tunnel; do
+    if is_running "$name"; then echo "$name: RUN (pid $(cat "$RUN_DIR/$name.pid"))"; else echo "$name: STOP"; fi
+  done
+  if [ ! -f "$BOT_FLAG" ]; then echo "bot: NONAKTIF (file $BOT_FLAG belum ada)"; fi
+}
+
+case "${1:-status}" in
+  start) start_watchdog; status_all ;;
+  stop) stop_all ;;
+  restart) stop_all; start_watchdog; status_all ;;
+  status) status_all ;;
+  ensure) ensure_all ;;
+  _watchdog) watchdog_main ;;
+  autostart)
+    # Dipanggil dari /root/.profile (boot sandbox / login SSH). Tidak mencetak apa pun.
+    start_watchdog >/dev/null 2>&1
+    ;;
+  *) echo "Pakai: kinosave-ctl start|stop|restart|status"; exit 1 ;;
+esac

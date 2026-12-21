@@ -271,7 +271,9 @@ tanpa app desktop. Kontrol service: `kinosave-ctl start|stop|restart|status`.
 - Provider: `/opt/kinosave/deploy/ytdlp/server.mjs` (port 9001) via Cloudflare
   tunnel `kinosave-api` → `https://api-kinosave.han06.web.id`.
 - Bot: `/opt/kinosave/bot/bot.mjs` (token khusus), monitor:
-  `/opt/kinosave/bot/monitor.mjs`.
+  `/opt/kinosave/bot/monitor.mjs`. Sumber ketiga file VPS ada di `deploy/vps/`.
+- Anti-spam alert: error jaringan polling bot di-retry dengan backoff dan
+diabaikan monitor; alert identik di-dedupe 30 menit.
 - Aturan: jangan biarkan storage membengkak (kuota 15 GB), jangan ganggu
   bot shared `@Kinoel_bot`/Hermes, selalu update PRD & README.
 
@@ -289,7 +291,9 @@ Jika provider mendapat error "Sign in to confirm you're not a bot":
 # Di VPS (SSH port 26389):
 scp -P 26389 deploy/ytdlp/server.mjs root@sg-sgp06.altare.global:/opt/kinosave/deploy/ytdlp/server.mjs
 scp -P 26389 deploy/ytdlp/cookies.txt root@sg-sgp06.altare.global:/root/.kinosave/cookies.txt
-ssh -p 26389 root@sg-sgp06.altare.global 'kinosave-ctl restart'
+scp -P 26389 deploy/vps/bot.mjs deploy/vps/monitor.mjs root@sg-sgp06.altare.global:/opt/kinosave/bot/
+scp -P 26389 deploy/vps/kinosave-ctl root@sg-sgp06.altare.global:/usr/local/bin/kinosave-ctl
+ssh -p 26389 root@sg-sgp06.altare.global 'chmod +x /usr/local/bin/kinosave-ctl; kinosave-ctl restart'
 ```
 
 
@@ -299,7 +303,9 @@ tanpa app desktop. Kontrol service: `kinosave-ctl start|stop|restart|status`.
 - Provider: `/opt/kinosave/deploy/ytdlp/server.mjs` (port 9001) via Cloudflare
   tunnel `kinosave-api` → `https://api-kinosave.han06.web.id`.
 - Bot: `/opt/kinosave/bot/bot.mjs` (token khusus), monitor:
-  `/opt/kinosave/bot/monitor.mjs`.
+  `/opt/kinosave/bot/monitor.mjs`. Sumber ketiga file VPS ada di `deploy/vps/`.
+- Anti-spam alert: error jaringan polling bot di-retry dengan backoff dan
+diabaikan monitor; alert identik di-dedupe 30 menit.
 - Aturan: jangan biarkan storage membengkak (kuota 15 GB), jangan ganggu
   bot shared `@Kinoel_bot`/Hermes, selalu update PRD & README.
 
