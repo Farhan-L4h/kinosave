@@ -225,7 +225,8 @@ async function checkCookieHealth() {
   try {
     const content = readFileSync(COOKIES_FILE, 'utf8')
     const names = new Set()
-    for (const line of content.split(/\r?\n/)) {
+    for (const rawLine of content.split(/\r?\n/)) {
+      const line = rawLine.startsWith('#HttpOnly_') ? rawLine.slice('#HttpOnly_'.length) : rawLine
       if (!line || line.startsWith('#')) continue
       const parts = line.split('\t')
       names.add(parts.length >= 7 ? parts[5] : parts[0])
