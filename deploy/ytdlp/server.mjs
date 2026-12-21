@@ -440,11 +440,25 @@ const server = createServer(async (request, response) => {
       const raw = await runYtDlp(['--js-runtimes', 'node', '--dump-single-json', '--skip-download', '--no-playlist', url], { platform })
       const info = JSON.parse(raw)
       const formats = Array.isArray(info.formats) ? info.formats : []
+      const qualityList = [...qualities].map(Number).sort((a, b) => a - b)
+      const snapQuality = (value) => {
+        const numeric = Number(value)
+        if (!Number.isFinite(numeric) || numeric <= 0) return null
+        return qualityList.filter((q) => q <= numeric).pop() || null
+      }
       const heights = formats
-        .filter((item) => item.vcodec && item.vcodec !== 'none' && item.height)
-        .map((item) => String(item.height))
-      if (!heights.length && info.height) heights.push(String(info.height))
-      const resolutions = [...new Set(heights.filter((height) => qualities.has(height)))]
+        .filter((item) => item.vcodec && item.vcodec !== 'none' && (item.height || item.width))
+        .map((item) => {
+          const width = Number(item.width) || 0
+          const height = Number(item.height) || 0
+          return width && height ? Math.min(width, height) : (height || width)
+        })
+      if (!heights.length && (info.height || info.width)) {
+        const width = Number(info.width) || 0
+        const height = Number(info.height) || 0
+        heights.push(width && height ? Math.min(width, height) : (height || width))
+      }
+      const resolutions = [...new Set(heights.map(snapQuality).filter(Boolean).map(String))]
         .sort((a, b) => Number(a) - Number(b))
       const fpsList = formats
         .filter((item) => item.vcodec && item.vcodec !== 'none' && item.fps)
