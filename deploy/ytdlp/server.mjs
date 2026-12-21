@@ -178,12 +178,12 @@ async function runDownload(url, quality, fps, format, outputTemplate, outputPath
   ]
   if (cookiesFile && existsSync(cookiesFile)) args.push('--cookies', cookiesFile)
   args.push(
-    '--match-filter', 'duration <= 1800',
     '--output', outputTemplate,
     '--no-progress',
     '--newline',
     '--print', 'after_move:%(title)s',
   )
+  if (isYouTubeUrl(url)) args.push('--match-filter', 'duration <= 1800')
   if (format === 'audio') {
     args.push('--extract-audio', '--audio-format', 'mp3', '--audio-quality', '128K')
   } else {
