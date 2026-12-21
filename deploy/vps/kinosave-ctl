@@ -8,6 +8,7 @@ LOG_DIR=/var/log/kinosave
 RUN_DIR=/run/kinosave
 WATCHDOG_PID="$RUN_DIR/watchdog.pid"
 WATCHDOG_LOCK="$RUN_DIR/watchdog.lock"
+LAST_CLEANUP="$RUN_DIR/last-cleanup"
 BOT_FLAG="$APP_DIR/bot/enabled"
 MAX_LOG_BYTES=2097152
 mkdir -p "$LOG_DIR" "$RUN_DIR" /var/tmp/kinosave-bot /opt/kinosave/downloads
@@ -46,12 +47,26 @@ watchdog_alive() {
   [ -f "$WATCHDOG_LOCK" ] && ! flock -n "$WATCHDOG_LOCK" true 2>/dev/null
 }
 
+run_cleanup() {
+  "$APP_DIR/bin/cleanup.sh" >/dev/null 2>&1 || true
+  date +%s > "$LAST_CLEANUP"
+}
+
+maybe_daily_cleanup() {
+  local last=0 now
+  now=$(date +%s)
+  [ -f "$LAST_CLEANUP" ] && last=$(cat "$LAST_CLEANUP" 2>/dev/null || echo 0)
+  case "$last" in ''|*[!0-9]*) last=0;; esac
+  if [ $((now - last)) -ge 86400 ]; then run_cleanup; fi
+}
+
 watchdog_main() {
   exec 9>"$WATCHDOG_LOCK" || exit 1
   flock -n 9 || exit 0
   echo $$ > "$WATCHDOG_PID"
   trap 'rm -f "$WATCHDOG_PID"; exit 0' TERM INT
   while true; do
+    maybe_daily_cleanup
     ensure_all
     sleep 10 &
     wait $!
@@ -114,6 +129,7 @@ case "${1:-status}" in
   restart) stop_all; start_watchdog; status_all ;;
   status) status_all ;;
   ensure) ensure_all ;;
+  cleanup) run_cleanup; echo "cleanup selesai"; status_all ;;
   _watchdog) watchdog_main ;;
   autostart)
     # Dipanggil dari /root/.profile (boot sandbox / login SSH). Tidak mencetak apa pun.

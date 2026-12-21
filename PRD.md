@@ -374,6 +374,13 @@ ada.
   ada di `deploy/vps/`.
 - Format bot juga memakai fallback `.../best[height<=...]/best` dan pesan
   ramah untuk `Requested format is not available`.
+- Cleanup harian (v1.2): `deploy/vps/cleanup.sh` dijalankan otomatis tiap 24 jam
+  oleh watchdog `kinosave-ctl` (stamp `/run/kinosave/last-cleanup`, bisa manual
+  `kinosave-ctl cleanup`). Menghapus file `downloads/` > 1 jam, temp bot > 2 jam,
+  temp `/tmp`/`/var/tmp` milik kinosave/yt-dlp > 2 jam, cache yt-dlp/pip, dan
+  memotong log `/var/log/kinosave/*.log` > 2 MB. Log hasil di
+  `/var/log/kinosave/cleanup.log`. Hanya menyentuh path KinoSave, tidak menyentuh
+  sistem/Hermes lain.
 
 - Bug: setelah job async selesai, `handleSubmit` di `src/Conten.tsx` memakai
   `data.downloadUrl` (undefined) alih-alih `downloadUrl` hasil polling, sehingga
