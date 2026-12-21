@@ -288,7 +288,10 @@ tanpa app desktop. Kontrol service: `kinosave-ctl start|stop|restart|status`.
 - Bot: `/opt/kinosave/bot/bot.mjs` (token khusus), monitor:
   `/opt/kinosave/bot/monitor.mjs`. Sumber ketiga file VPS ada di `deploy/vps/`.
 - Anti-spam alert: error jaringan polling bot di-retry dengan backoff dan
-  diabaikan monitor; alert identik di-dedupe 30 menit.
+diabaikan monitor; alert identik di-dedupe 30 menit. Sejak v1.4 monitor juga
+mengabaikan noise `tunnel.log` (QUIC/UDP precheck) dan kegagalan yt-dlp per
+request, menyimpan dedupe di `/run/kinosave/monitor-state.json`, dan alert
+platform hanya setelah 2 kegagalan beruntun (dedupe 12 jam; cookies 24 jam).
 - Cleanup harian otomatis tiap 24 jam lewat watchdog (`kinosave-ctl cleanup`
   untuk manual): hapus file `downloads/` > 1 jam, temp bot > 2 jam, temp
   kinosave/yt-dlp di `/tmp` dan `/var/tmp` > 2 jam, cache yt-dlp/pip, potong
@@ -349,7 +352,7 @@ Audio: 320/192/128 kbps.
 - `/api/info` kini mendukung YouTube, TikTok, dan Instagram. Web menampilkan judul/resolusi asli; bila metadata sosial gagal, web memakai pilihan default.
 - Progress download nyata dari yt-dlp terbaca di status job (`progress` 0-100) dan tampil di web; tombol **COBA LAGI** muncul saat gagal.
 - Error per platform dibedakan (blokir IP, bot-check, butuh login, tanpa video, terlalu panjang, terlalu besar, format tidak tersedia).
-- Monitor VPS mengecek cookies YouTube (SID, `__Secure-1PSID`, `LOGIN_INFO`, umur > 21 hari) dan uji metadata YouTube/TikTok/Instagram tiap 30 menit, dengan alert Telegram.
+- Monitor VPS mengecek cookies YouTube (SID, `__Secure-1PSID`, `LOGIN_INFO`, umur > 21 hari) dan uji metadata YouTube/TikTok/Instagram tiap 1 jam, dengan alert Telegram.
 - Cleanup harian mengirim laporan pemakaian ke Telegram (downloads, temp bot, log, total `/opt/kinosave`, disk bebas).
 - Autostart VPS dipasang di `/etc/profile.d/kinosave-autostart.sh` sebagai cadangan selain `/root/.profile` (VPS memakai tini, tanpa systemd). `kinosave-ctl restart-api` untuk restart provider saja.
 - Terminal persisten: jalankan `kinosave-term` (tmux session `kinosave`) agar pekerjaan panjang tetap hidup walau SSH putus.

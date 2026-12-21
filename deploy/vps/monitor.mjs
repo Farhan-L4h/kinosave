@@ -1,6 +1,6 @@
 // KinoSave Monitor - kirim log error + notifikasi service mati/restart ke Telegram
 // Zero dependencies, Node 22+
-import { existsSync, readFileSync, statSync, statfsSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync, statSync, statfsSync } from 'node:fs'
 import { join } from 'node:path'
 
 const TOKEN = (process.env.TELEGRAM_BOT_TOKEN || '').trim()
@@ -14,8 +14,24 @@ const MIN_FREE_BYTES = 3.5 * 1024 * 1024 * 1024
 const TAIL_FILES = ['api.log', 'bot.log', 'tunnel.log', 'alerts.log']
 const SERVICES = ['api', 'bot', 'tunnel']
 const ERROR_RE = /(error|fatal|panic|exception|traceback|unhandled|econnrefused|etimedout|eai_again|out of memory|oom|killed|segfault|gagal|crash|failed|status 5\d\d|-> 5\d\d|\bERR\b)/i
-const IGNORE_RE = /(polling conflict|409|getUpdates: Conflict|polling error:.*(fetch failed|timeout|abort|econn|etimedout|eai_again|socket)|polling jaringan terganggu)/i
+const IGNORE_RE = /(polling conflict|409|getUpdates: Conflict|polling error:.*(fetch failed|timeout|abort|econn|etimedout|eai_again|socket)|polling jaringan terganggu|failed to sufficiently increase receive buffer size|UDP Connectivity|QUIC connection failed|local yt-dlp (?:info|download) failed:|yt-dlp YouTube ditolak|POST \/api\/\S+ -> [45]\d\d|Sign in to confirm you.re not a bot|IP address is blocked|Post ini tidak berisi video|Video terlalu panjang)/i
 const DEDUPE_WINDOW_MS = 30 * 60 * 1000
+const HEALTH_DEDUPE_MS = 12 * 3600 * 1000
+const COOKIE_DEDUPE_MS = 24 * 3600 * 1000
+const STATE_FILE = join(process.env.RUN_DIR || '/run/kinosave', 'monitor-state.json')
+let alertState = {}
+try { alertState = JSON.parse(readFileSync(STATE_FILE, 'utf8')) || {} } catch {}
+function recent(key, windowMs) {
+  const at = Number(alertState[key] || 0)
+  return at > 0 && Date.now() - at < windowMs
+}
+function mark(key) {
+  alertState[key] = Date.now()
+  for (const k of Object.keys(alertState)) {
+    if (Date.now() - Number(alertState[k] || 0) > 7 * 24 * 3600 * 1000) delete alertState[k]
+  }
+  try { writeFileSync(STATE_FILE, JSON.stringify(alertState)) } catch {}
+}
 const LOCAL_API = process.env.LOCAL_API || `http://127.0.0.1:${process.env.PORT || 9001}`
 const LOCAL_API_KEY = (process.env.LOCAL_DOWNLOAD_API_KEY || process.env.MEDIA_PROVIDER_API_KEY || '').trim()
 const COOKIES_FILE = (process.env.COOKIES_FILE || '/root/.kinosave/cookies.txt').trim()
@@ -89,10 +105,11 @@ function scanLogs() {
       if (!text) continue
       if (!ERROR_RE.test(text) || IGNORE_RE.test(text)) continue
       if (/^auth gagal/i.test(text)) continue
-      const dedupeKey = `${name}:${text.replace(/^\d{4}-\d\d-\d\dT[^\s]+\s*/, '')}`
+      const dedupeKey = `log:${name}:${text.replace(/^\d{4}-\d\d-\d\dT[^\s]+\s*/, '')}`
       const lastSeen = recentAlerts.get(dedupeKey)
-      if (lastSeen && Date.now() - lastSeen < DEDUPE_WINDOW_MS) continue
+      if ((lastSeen && Date.now() - lastSeen < DEDUPE_WINDOW_MS) || recent(dedupeKey, DEDUPE_WINDOW_MS)) continue
       recentAlerts.set(dedupeKey, Date.now())
+      mark(dedupeKey)
       if (recentAlerts.size > 200) {
         for (const [key, at] of recentAlerts) if (Date.now() - at > DEDUPE_WINDOW_MS) recentAlerts.delete(key)
       }
@@ -136,8 +153,10 @@ async function checkServices() {
     const alive = pidAlive(cur)
     if (cur && alive) {
       if (prev && cur !== prev) {
-        await send(`⚠️ KinoSave: layanan ${name} berhenti lalu dinyalakan ulang (PID ${prev} → ${cur}).`)
-        log(`service ${name} restart ${prev} -> ${cur}`)
+        let manual = false
+        try { manual = Date.now() / 1000 - Number(readFileSync(join(RUN_DIR, 'manual-restart'), 'utf8').trim()) < 180 } catch {}
+        if (!manual) await send(`⚠️ KinoSave: layanan ${name} berhenti lalu dinyalakan ulang (PID ${prev} → ${cur}).`)
+        log(`service ${name} restart ${prev} -> ${cur}${manual ? ' (manual)' : ''}`)
       }
       servicePids.set(name, cur)
       serviceDownSince.delete(name)
@@ -179,9 +198,9 @@ async function checkResources() {
 }
 
 // ---------- Platform + cookies health ----------
-const healthState = new Map()
-const healthAlertAt = new Map()
-let lastCookieAlertAt = 0
+const healthDown = new Map()
+const healthFailStreak = new Map()
+const healthOkStreak = new Map()
 let cookieProblem = null
 
 async function checkPlatforms() {
@@ -203,19 +222,28 @@ async function checkPlatforms() {
     } catch (error) {
       detail = error?.message || 'fetch gagal'
     }
-    const prev = healthState.get(target.key)
-    healthState.set(target.key, ok)
+    const alertKey = `health:${target.key}`
     if (!ok) {
-      const last = healthAlertAt.get(target.key) || 0
-      if (Date.now() - last > DEDUPE_WINDOW_MS) {
-        healthAlertAt.set(target.key, Date.now())
+      healthOkStreak.set(target.key, 0)
+      const streak = (healthFailStreak.get(target.key) || 0) + 1
+      healthFailStreak.set(target.key, streak)
+      log(`health ${target.key} gagal (${streak}x): ${detail}`)
+      if (streak >= 2 && !recent(alertKey, HEALTH_DEDUPE_MS)) {
+        mark(alertKey)
+        healthDown.set(target.key, true)
         await send(`🚨 KinoSave: cek ${target.name} gagal. ${sanitize(detail).slice(0, 200)}`)
-        log(`health ${target.key} gagal: ${detail}`)
       }
-    } else if (prev === false) {
-      healthAlertAt.delete(target.key)
-      await send(`✅ KinoSave: ${target.name} kembali normal.`)
-      log(`health ${target.key} normal`)
+    } else {
+      healthFailStreak.set(target.key, 0)
+      const okStreak = (healthOkStreak.get(target.key) || 0) + 1
+      healthOkStreak.set(target.key, okStreak)
+      if (healthDown.get(target.key) && okStreak >= 2) {
+        healthDown.delete(target.key)
+        delete alertState[alertKey]
+        try { writeFileSync(STATE_FILE, JSON.stringify(alertState)) } catch {}
+        await send(`✅ KinoSave: ${target.name} kembali normal.`)
+        log(`health ${target.key} normal`)
+      }
     }
   }
 }
@@ -244,16 +272,20 @@ async function checkCookieHealth() {
     issue = 'file cookies YouTube tidak ditemukan'
   }
   if (!issue) {
-    if (cookieProblem) {
+    const hadAlert = Object.keys(alertState).some((k) => k.startsWith('cookie:'))
+    if (cookieProblem || hadAlert) {
+      for (const k of Object.keys(alertState)) if (k.startsWith('cookie:')) delete alertState[k]
+      try { writeFileSync(STATE_FILE, JSON.stringify(alertState)) } catch {}
       await send('✅ KinoSave: cookies YouTube valid kembali.')
       log('cookies YouTube valid')
     }
     cookieProblem = null
     return
   }
-  if (cookieProblem !== issue && Date.now() - lastCookieAlertAt > DEDUPE_WINDOW_MS) {
-    lastCookieAlertAt = Date.now()
-    cookieProblem = issue
+  cookieProblem = issue
+  const cookieKey = `cookie:${issue}`
+  if (!recent(cookieKey, COOKIE_DEDUPE_MS)) {
+    mark(cookieKey)
     await send(`🍪 KinoSave: ${issue}. Ekspor ulang cookies login lengkap (SID, __Secure-1PSID, LOGIN_INFO) ke ${COOKIES_FILE}.`)
     log(`cookie issue: ${issue}`)
   }
@@ -275,7 +307,7 @@ async function main() {
     await flushLogs()
     if (tick % 2 === 0) await checkServices().catch((error) => log('checkServices error:', error?.message || error))
     if (tick % 12 === 0) await checkResources().catch((error) => log('checkResources error:', error?.message || error))
-    if (tick === 13 || tick % 360 === 0) await checkPlatforms().catch((error) => log('checkPlatforms error:', error?.message || error))
+    if (tick === 13 || tick % 720 === 0) await checkPlatforms().catch((error) => log('checkPlatforms error:', error?.message || error))
     if (tick === 14 || tick % 720 === 0) await checkCookieHealth().catch((error) => log('checkCookieHealth error:', error?.message || error))
     await sleep(5000)
   }

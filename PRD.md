@@ -426,7 +426,14 @@ resolusi (mode video default), `/status`, `/id`. Link kosong tanpa mode → menu
 error/crash/disk < 3.5 GB/cgroup mem > 90%, throttled. "Server mati" notice
 dikirim saat boot (uptime < 600 s). Tidak ada dead-man's switch eksternal.
 Error jaringan polling bot (`fetch failed`, timeout, ECONNRESET, dll.) diabaikan
-monitor; alert identik di-dedupe 30 menit.
+monitor; alert identik di-dedupe 30 menit (state tersimpan di
+`/run/kinosave/monitor-state.json` agar restart monitor tidak mengulang alert).
+Sejak v1.4: log `tunnel.log` QUIC/UDP precheck dan kegagalan yt-dlp per request
+(tidak berisi video, bot-check, blokir IP, respons HTTP 4xx/5xx) tidak dikirim
+ke Telegram. Uji platform jalan tiap 1 jam dan butuh 2 kegagalan beruntun
+sebelum alert (dedupe 12 jam); alert pulih butuh 2 sukses beruntun. Alert
+cookies di-dedupe 24 jam. Restart manual lewat `kinosave-ctl restart` /
+`restart-api` tidak memicu alert restart layanan.
 
 ---
 
@@ -459,6 +466,13 @@ monitor; alert identik di-dedupe 30 menit.
 - **File aman**: URL hasil memakai token acak 48 hex (`/files/<token>/<nama>`), kedaluwarsa 1 jam; file job gagal dihapus.
 - **Metadata & error**: `/api/info` melayani YouTube, TikTok, Instagram. Error diklasifikasikan (`IP_BLOCKED`, `BOT_CHECK`, `LOGIN_REQUIRED`, `NO_VIDEO`, `TOO_LONG`, `FILE_TOO_LARGE`, `FORMAT_UNAVAILABLE`, `UNAVAILABLE`, `UNSUPPORTED_URL`, `RATE_LIMITED`, `BUSY`).
 - **Web**: progress unduhan nyata dari status job, tombol COBA LAGI, metadata sosial dengan fallback kualitas default.
-- **Monitor VPS**: cek cookies YouTube tiap 1 jam (kelengkapan + umur) dan uji metadata 3 platform tiap 30 menit; alert Telegram dengan dedupe 30 menit.
+- **Monitor VPS**: cek cookies YouTube tiap 1 jam (kelengkapan + umur) dan uji metadata 3 platform tiap 1 jam; alert Telegram dengan dedupe 30 menit.
+
+### Update v1.4 — kurangi spam alert monitor
+
+- Monitor mengabaikan noise `tunnel.log` (buffer QUIC, UDP connectivity precheck) dan kegagalan yt-dlp per request (bot-check, blokir IP, post tanpa video, HTTP 4xx/5xx di `api.log`).
+- Dedupe alert disimpan ke `/run/kinosave/monitor-state.json` sehingga restart monitor tidak mengirim ulang alert yang sama.
+- Health check 3 platform: butuh 2 kegagalan beruntun sebelum alert, dedupe 12 jam, dan butuh 2 sukses beruntun untuk alert pulih.
+- Alert cookies YouTube di-dedupe 24 jam. Restart lewat `kinosave-ctl restart`/`restart-api` ditandai manual sehingga tidak memicu alert restart layanan.
 - **Cleanup**: laporan harian ke Telegram berisi ukuran downloads, temp bot, log, total `/opt/kinosave`, dan disk bebas.
 - **Autostart & terminal**: hook `/etc/profile.d/kinosave-autostart.sh` + `/etc/bash.bashrc` (VPS tanpa systemd), `kinosave-term` (tmux) untuk sesi persisten, dan `kinosave-ctl restart-api`.

@@ -51,6 +51,8 @@ watchdog_pid_alive() {
   [ -f "$WATCHDOG_PID" ] && kill -0 "$(cat "$WATCHDOG_PID" 2>/dev/null)" 2>/dev/null
 }
 
+mark_manual_restart() { date +%s > "$RUN_DIR/manual-restart" 2>/dev/null || true; }
+
 run_cleanup() {
   "$APP_DIR/bin/cleanup.sh" >/dev/null 2>&1 || true
   date +%s > "$LAST_CLEANUP"
@@ -134,10 +136,10 @@ status_all() {
 case "${1:-status}" in
   start) start_watchdog; status_all ;;
   stop) stop_all ;;
-  restart) stop_all; start_watchdog; status_all ;;
+  restart) mark_manual_restart; stop_all; start_watchdog; status_all ;;
   status) status_all ;;
   ensure) ensure_all ;;
-  restart-api) stop_one api; ensure_one api node "$APP_DIR/deploy/ytdlp/server.mjs"; status_all ;;
+  restart-api) mark_manual_restart; stop_one api; ensure_one api node "$APP_DIR/deploy/ytdlp/server.mjs"; status_all ;;
   cleanup) run_cleanup; echo "cleanup selesai"; status_all ;;
   _watchdog) watchdog_main ;;
   autostart)
