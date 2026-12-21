@@ -19,7 +19,12 @@ const maxConcurrent = 2
 const activeJobs = new Set()
 const jobs = new Map()
 const JOB_TTL_MS = 60 * 60 * 1000
-const allowedHosts = new Set(['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be'])
+const youtubeHosts = new Set(['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be'])
+const allowedHosts = new Set([
+  ...youtubeHosts,
+  'instagram.com', 'www.instagram.com', 'm.instagram.com', 'instagr.am',
+  'tiktok.com', 'www.tiktok.com', 'm.tiktok.com', 'vm.tiktok.com', 'vt.tiktok.com',
+])
 const qualities = new Set(['360', '480', '720', '1080', '1440', '2160'])
 
 mkdirSync(downloadDir, { recursive: true })
@@ -71,10 +76,19 @@ function send(response, status, body) {
   response.end(JSON.stringify(body))
 }
 
-function isYouTubeUrl(value) {
+function isAllowedUrl(value) {
   try {
     const url = new URL(value)
     return url.protocol === 'https:' && allowedHosts.has(url.hostname.toLowerCase())
+  } catch {
+    return false
+  }
+}
+
+function isYouTubeUrl(value) {
+  try {
+    const url = new URL(value)
+    return url.protocol === 'https:' && youtubeHosts.has(url.hostname.toLowerCase())
   } catch {
     return false
   }
@@ -218,7 +232,7 @@ async function processDownload({ id, url, quality, fps, format, extension, outpu
   } catch (error) {
     logLine(`local yt-dlp download failed: ${error instanceof Error ? error.message : String(error)}`, true)
     job.status = 'error'
-    job.error = 'Download gagal di server. YouTube bisa membatasi permintaan dari IP ini; coba lagi beberapa saat atau pakai link lain.'
+    job.error = 'Download gagal di server. Platform bisa membatasi permintaan dari IP ini; coba lagi beberapa saat atau pakai link lain.'
     jobs.set(id, job)
   } finally {
     activeJobs.delete(id)
@@ -294,7 +308,7 @@ const server = createServer(async (request, response) => {
     const quality = typeof requestedQuality === 'string' && qualities.has(requestedQuality) ? requestedQuality : '720'
     const requestedFps = Number(body.fps)
     const fps = [24, 25, 30, 48, 50, 60].includes(requestedFps) ? requestedFps : 30
-    if (!isYouTubeUrl(url)) return send(response, 400, { error: 'URL HTTPS YouTube yang valid wajib diisi.' })
+    if (!isAllowedUrl(url)) return send(response, 400, { error: 'URL HTTPS YouTube, TikTok, atau Instagram yang valid wajib diisi.' })
     if (activeJobs.size >= maxConcurrent) return send(response, 429, { error: 'Server lokal sedang sibuk. Coba lagi.' })
     const id = randomUUID()
     const extension = format === 'audio' ? 'mp3' : 'mp4'

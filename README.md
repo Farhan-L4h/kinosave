@@ -1,8 +1,8 @@
 # KinoSave
 
-> **Fast, simple YouTube media downloads.**
+> **Fast, simple media downloads for YouTube, TikTok, and Instagram.**
 >
-> Convert a YouTube link into a compatible MP4 video or MP3 audio file,
+> Convert a YouTube, TikTok, or Instagram link into a compatible MP4 video or MP3 audio file,
 > with the original YouTube title preserved as the filename.
 
 ![KinoSave](https://img.shields.io/badge/KinoSave-YouTube%20Downloader-c1ff24?style=for-the-badge)
@@ -28,7 +28,8 @@ Dokumen terkait: [PRD.md](./PRD.md) (requirement & runbook) ·
 - Resolution and FPS discovery before downloading.
 - Async download jobs: the request returns a job id immediately and the UI polls for status, so long videos are not cut off.
 - Loading progress, clear errors, and an optional debug log.
-- YouTube-only URL validation and protected downloader API.
+- URL validation for YouTube, TikTok, and Instagram plus protected downloader API.
+- Web UI accepts YouTube, TikTok, and Instagram links; `/api/info` stays YouTube-only while TikTok/Instagram use default quality options.
 - Windows desktop launcher that starts the downloader and tunnel automatically while the app is open.
 
 ## Architecture
@@ -254,10 +255,10 @@ Duplicate names receive a safe suffix such as `(2)`.
 
 - Keep the downloader API key private.
 - Keep the Named Tunnel and downloader running for downloads to work.
-- The provider only accepts YouTube URLs and requires `Authorization: Api-Key <key>`.
+- The provider accepts YouTube, TikTok, and Instagram URLs and requires `Authorization: Api-Key <key>`. `/api/info` only supports YouTube.
 - Limit the service to content you are allowed to save.
 - Downloaded files are temporary and are cleaned automatically after one hour.
-- The downloader limits concurrent jobs and rejects non-YouTube URLs.
+- The downloader limits concurrent jobs and rejects URLs outside YouTube, TikTok, and Instagram.
 - Never run two KinoSave instances on one machine: the second one would collide on port 9001.
 
 See [BACKEND_GUIDE.md](./BACKEND_GUIDE.md) for backend deployment details and

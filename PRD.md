@@ -59,7 +59,7 @@ tanpa akun dan tanpa instalasi.
   fps, progress, riwayat download lokal, debug log.
 - API adapter Vercel (`/api/info`, `/api/download`, `/api/status`) yang
   memvalidasi request lalu meneruskan ke provider.
-- Provider lokal Node: `yt-dlp` + `ffmpeg`, hanya menerima host YouTube, key API
+- Provider lokal Node: `yt-dlp` + `ffmpeg`, menerima host YouTube, TikTok, Instagram (info metadata tetap YouTube), key API
   wajib, batas concurrency, auto-purge file.
 - Cloudflare Named Tunnel sebagai exposure provider tanpa port publik.
 - Launcher desktop Electron (NSIS installer): start/stop provider + tunnel,
@@ -81,7 +81,7 @@ tanpa akun dan tanpa instalasi.
 
 | ID | Persyaratan | Status |
 | --- | --- | --- |
-| FR-01 | User menempelkan URL YouTube, sistem memvalidasi host (hanya `youtube.com`, `www`, `m`, `music`, `youtu.be`) | Selesai |
+| FR-01 | User menempelkan URL YouTube, TikTok, atau Instagram; sistem memvalidasi host (YouTube, `tiktok.com`/subdomain, `instagram.com`/subdomain) | Selesai |
 | FR-02 | Setelah URL valid, sistem mengambil metadata (judul, daftar resolusi, daftar fps) sebelum user memilih | Selesai |
 | FR-03 | User memilih format `video` atau `audio` | Selesai |
 | FR-04 | User memilih resolusi 360/480/720/1080/1440/2160 (hanya yang tersedia untuk video itu) | Selesai |
@@ -204,7 +204,7 @@ Stream file media (tidak butuh auth; URL-nya sendiri sudah acak + TTL 1 jam).
    `apiKeyHashes`.
 2. **Rotasi key**: tambah hash key lama ke `apiKeyHashes` → deploy key baru ke
    Vercel → hapus hash lama. Tidak ada plaintext lama yang perlu disimpan.
-3. **URL allowlist**: hanya host YouTube; URL lain ditolak di adapter dan provider.
+3. **URL allowlist**: host YouTube, TikTok, dan Instagram; URL lain ditolak di adapter dan provider. `/api/info` hanya untuk YouTube; TikTok/Instagram memakai pilihan kualitas default (1080/720/480/360, FPS 60/30).
 4. **Batas beban**: max 2 job aktif, durasi max 30 menit, file dihapus setelah 1 jam.
 5. **Secret handling**: `.env*` dan `desktop/dist` tidak masuk Git; installer tidak
    memuat API key (dibaca runtime dari file yang didaftarkan di `apiKeyEnvFiles`).

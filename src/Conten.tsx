@@ -32,6 +32,9 @@ interface DebugLog {
   message: string
 }
 
+const DEFAULT_SOCIAL_QUALITIES: Quality[] = ['1080', '720', '480', '360']
+const DEFAULT_SOCIAL_FPS: Fps[] = [60, 30]
+
 const PLATFORM_LABELS: Record<Platform, string> = {
   youtube: 'YouTube',
   tiktok: 'TikTok',
@@ -115,11 +118,18 @@ export default function KinoSave() {
       setAvailableFps([])
       return
     }
-    if (detectPlatform(value) !== 'youtube') {
+    const platform = detectPlatform(value)
+    if (platform !== 'youtube') {
       setIsInfoLoading(false)
-      setInfoProgress(0)
-      setAvailableQualities([])
-      setError('Link tidak valid. Gunakan link HTTPS dari YouTube.')
+      setAvailableQualities(platform ? DEFAULT_SOCIAL_QUALITIES : [])
+      setAvailableFps(platform ? DEFAULT_SOCIAL_FPS : [])
+      setInfoProgress(platform ? 100 : 0)
+      if (platform) {
+        setError('')
+        setVideoTitle('')
+      } else {
+        setError('Link tidak valid. Gunakan link HTTPS dari YouTube, TikTok, atau Instagram.')
+      }
       return
     }
     const timer = window.setTimeout(() => { void loadAvailableQualities(value) }, 450)
@@ -232,12 +242,12 @@ export default function KinoSave() {
       addDebugLog('Validasi gagal: URL kosong.')
       return
     }
-    if (platform !== 'youtube') {
-      setError('Link harus berasal dari YouTube.')
-      addDebugLog(`Validasi gagal: host bukan YouTube (${platform || 'tidak dikenali'}).`)
+    if (!platform) {
+      setError('Link harus berasal dari YouTube, TikTok, atau Instagram.')
+      addDebugLog('Validasi gagal: platform link tidak dikenali.')
       return
     }
-    if (isInfoLoading || availableQualities.length === 0) {
+    if (platform === 'youtube' && (isInfoLoading || availableQualities.length === 0)) {
       setError('Tunggu kualitas media selesai dimuat sebelum memproses link.')
       addDebugLog('Validasi gagal: resolusi belum tersedia.')
       return
@@ -247,7 +257,7 @@ export default function KinoSave() {
     setProgress(8)
     setProgressLabel('Menghubungi server downloader...')
     addDebugLog(`Memulai request: format=${format.toUpperCase()}, kualitas=${quality}p, URL=${normalizedUrl}`)
-    addDebugLog('Validasi lolos: host YouTube dan kualitas media tersedia.')
+    addDebugLog(`Validasi lolos: platform ${PLATFORM_LABELS[platform]} dan kualitas media tersedia.`)
     addHistory(normalizedUrl, platform, format, 'pending', videoTitle || undefined)
 
     let progressTimer: number | undefined
@@ -262,7 +272,7 @@ export default function KinoSave() {
             setProgressLabel('Memantau proses download di server...')
             return Math.min(current + 1, 88)
           }
-          if (current < 35) setProgressLabel('Mengambil metadata YouTube...')
+          if (current < 35) setProgressLabel(`Mengambil metadata ${PLATFORM_LABELS[platform]}...`)
           else if (current < 70) setProgressLabel(format === 'video' ? 'Mengunduh dan menggabungkan media...' : 'Mengunduh dan menyiapkan MP3...')
           else setProgressLabel(format === 'video' ? 'Mengonversi ke MP4 kompatibel...' : 'Menyiapkan file audio...')
           return Math.min(current + 4, 88)
@@ -398,14 +408,14 @@ export default function KinoSave() {
                 <div className="format-control">
                   <label htmlFor="quality">Quality</label>
                   <select id="quality" value={quality} onChange={(event) => { setQuality(event.target.value as Quality); resetFeedback() }} disabled={format === 'audio' || isInfoLoading || availableQualities.length === 0}>
-                    {availableQualities.length === 0 && <option value="">{isInfoLoading ? 'LOADING...' : 'ENTER YOUTUBE URL'}</option>}
+                    {availableQualities.length === 0 && <option value="">{isInfoLoading ? 'LOADING...' : 'ENTER MEDIA URL'}</option>}
                     {availableQualities.map((item) => <option key={item} value={item}>{item}P</option>)}
                   </select>
                 </div>
                 <div className="format-control">
                   <label htmlFor="fps">FPS</label>
                   <select id="fps" value={fps} onChange={(event) => { setFps(Number(event.target.value) as Fps); resetFeedback() }} disabled={format === 'audio' || isInfoLoading || availableFps.length === 0}>
-                    {availableFps.length === 0 && <option value="">{isInfoLoading ? 'LOADING...' : 'ENTER YOUTUBE URL'}</option>}
+                    {availableFps.length === 0 && <option value="">{isInfoLoading ? 'LOADING...' : 'ENTER MEDIA URL'}</option>}
                     {availableFps.map((item) => <option key={item} value={item}>{item} FPS</option>)}
                   </select>
                 </div>
@@ -508,7 +518,7 @@ export default function KinoSave() {
         </section>
 
         <footer className="footer-bar">
-          <span>SUPPORTED: YOUTUBE</span>
+          <span>SUPPORTED: YOUTUBE · TIKTOK · INSTAGRAM</span>
           <span>YOUR DATA STAYS IN THIS BROWSER</span>
         </footer>
       </main>

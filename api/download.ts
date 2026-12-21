@@ -1,6 +1,10 @@
 import type { VercelRequest, VercelResponse } from '@vercel/node'
 
-const ALLOWED_HOSTS = new Set(['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be'])
+const ALLOWED_HOSTS = new Set([
+  'youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be',
+  'instagram.com', 'www.instagram.com', 'm.instagram.com', 'instagr.am',
+  'tiktok.com', 'www.tiktok.com', 'm.tiktok.com', 'vm.tiktok.com', 'vt.tiktok.com',
+])
 const MAX_URL_LENGTH = 2048
 const PROVIDER_TIMEOUT_MS = 500_000
 
@@ -53,7 +57,7 @@ function providerErrorMessage(code?: string) {
   if (!code) return 'Provider gagal memproses link.'
   const normalizedCode = code.toLowerCase()
   if (normalizedCode.includes('rate') || normalizedCode.includes('limit')) return 'Provider sedang membatasi permintaan. Coba lagi nanti.'
-  if (normalizedCode.includes('url') || normalizedCode.includes('invalid')) return 'Link YouTube tidak dapat diproses oleh provider.'
+  if (normalizedCode.includes('url') || normalizedCode.includes('invalid')) return 'Link media tidak dapat diproses oleh provider.'
   if (normalizedCode.includes('auth')) return 'Konfigurasi autentikasi provider belum benar.'
   if (normalizedCode.includes('login') || normalizedCode.includes('bot')) return 'YouTube meminta verifikasi tambahan. Coba lagi atau gunakan server dengan konfigurasi cookies yang sesuai.'
   if (normalizedCode.includes('format')) return 'Resolusi atau format yang dipilih tidak tersedia untuk video ini.'
@@ -94,8 +98,8 @@ export default async function handler(request: VercelRequest, response: VercelRe
     log(`Parameter: format=${format}, quality=${quality}, fps=${fps}`)
 
     if (!url || url.length > MAX_URL_LENGTH || !isAllowedSource(url)) {
-    log('Validasi URL gagal: URL kosong, terlalu panjang, atau bukan YouTube.')
-    return json(response, { error: 'URL HTTPS YouTube yang valid wajib diisi.' }, 400)
+    log('Validasi URL gagal: URL kosong, terlalu panjang, atau platform tidak didukung.')
+    return json(response, { error: 'URL HTTPS YouTube, TikTok, atau Instagram yang valid wajib diisi.' }, 400)
   }
 
   log('Validasi URL berhasil.')
