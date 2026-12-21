@@ -309,6 +309,10 @@ Jika provider mendapat error "Sign in to confirm you're not a bot":
 3. Set env `COOKIES_FILE=/root/.kinosave/cookies.txt` (opsional, default sudah benar).
 4. Restart provider: `kinosave-ctl restart`.
 
+Catatan: provider menyalin file cookies ke file sementara untuk tiap request ke
+yt-dlp. Jadi yt-dlp tidak menimpa atau memotong `/root/.kinosave/cookies.txt`
+(misalnya menghapus `SID`) dan beberapa unduhan bisa berjalan bersamaan.
+
 ### Deploy ulang provider
 
 ```bash

@@ -363,6 +363,10 @@ ada.
   sesi YouTube yang sudah login (wajib ada `SID`/`__Secure-1PSID`/`LOGIN_INFO`);
   cookies tanpa itu tidak cukup. Salin cookies YouTube (Netscape format) ke
   `/root/.kinosave/cookies.txt` lalu restart provider.
+- Sejak v1.4.1: provider menyalin cookies ke file sementara per request sebelum
+  memanggil yt-dlp (yt-dlp menulis ulang file `--cookies` saat selesai). File
+  utama `/root/.kinosave/cookies.txt` tidak berubah atau terpotong (mis. `SID`,
+  `__Secure-1PSID`, `LOGIN_INFO` hilang) dan aman untuk job bersamaan.
 - Format selector diperluas dengan fallback `.../best[height<=...]/best` agar
   TikTok/IG yang tidak punya format terpisah tetap bisa diunduh.
 - Monitor: `polling error: fetch failed` adalah error jaringan sementara; bot

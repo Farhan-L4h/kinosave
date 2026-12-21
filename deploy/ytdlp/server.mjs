@@ -1,5 +1,6 @@
-import { appendFileSync, createReadStream, existsSync, mkdirSync, readdir, readdirSync, rename, stat, statSync, unlink, unlinkSync } from 'node:fs'
+import { appendFileSync, copyFileSync, createReadStream, existsSync, mkdirSync, readdir, readdirSync, rename, stat, statSync, unlink, unlinkSync } from 'node:fs'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
+import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
@@ -243,25 +244,41 @@ function progressParser(onProgress) {
 
 async function runYtDlp(args, { platform = '', onStdout } = {}) {
   const cookieFile = cookieFileFor(platform)
-  const fullArgs = cookieFile && !args.includes('--cookies')
-    ? ['--cookies', cookieFile, ...args]
-    : [...args]
+  // yt-dlp menulis ulang file --cookies setelah selesai. Pakai salinan sementara
+  // agar file cookies utama tidak berubah atau terpotong (mis. SID hilang).
+  let tempCookieFile = null
+  let cookieArgs = []
+  if (cookieFile && !args.includes('--cookies')) {
+    try {
+      tempCookieFile = join(tmpdir(), `kinosave-cookies-${randomUUID()}.txt`)
+      copyFileSync(cookieFile, tempCookieFile)
+      cookieArgs = ['--cookies', tempCookieFile]
+    } catch {
+      tempCookieFile = null
+      cookieArgs = ['--cookies', cookieFile]
+    }
+  }
+  const fullArgs = [...cookieArgs, ...args]
   try {
-    return await runCommand('yt-dlp', fullArgs, { onStdout })
-  } catch (error) {
-    const message = error instanceof Error ? error.message : ''
-    if (platform !== 'youtube') throw error
-    const isBotCheck = /sign in to confirm|not a bot|confirm you.re not a bot/i.test(message)
-    if (isBotCheck && !cookieFile) {
-      throw new Error('YouTube meminta verifikasi bot. Tambahkan cookies ke ' + cookiesFile + ' lalu coba lagi.')
+    try {
+      return await runCommand('yt-dlp', fullArgs, { onStdout })
+    } catch (error) {
+      const message = error instanceof Error ? error.message : ''
+      if (platform !== 'youtube') throw error
+      const isBotCheck = /sign in to confirm|not a bot|confirm you.re not a bot/i.test(message)
+      if (isBotCheck && !cookieFile) {
+        throw new Error('YouTube meminta verifikasi bot. Tambahkan cookies ke ' + cookiesFile + ' lalu coba lagi.')
+      }
+      if (isBotCheck || message.includes('403')) {
+        logLine('yt-dlp YouTube ditolak; mencoba ulang dengan player client mweb,web_embedded,tv_simply,android_vr.')
+        const url = fullArgs[fullArgs.length - 1]
+        const retryArgs = [...fullArgs.slice(0, -1), '--extractor-args', 'youtube:player_client=mweb,web_embedded,tv_simply,android_vr', url]
+        return await runCommand('yt-dlp', retryArgs, { onStdout })
+      }
+      throw error
     }
-    if (isBotCheck || message.includes('403')) {
-      logLine('yt-dlp YouTube ditolak; mencoba ulang dengan player client mweb,web_embedded,tv_simply,android_vr.')
-      const url = fullArgs[fullArgs.length - 1]
-      const retryArgs = [...fullArgs.slice(0, -1), '--extractor-args', 'youtube:player_client=mweb,web_embedded,tv_simply,android_vr', url]
-      return await runCommand('yt-dlp', retryArgs, { onStdout })
-    }
-    throw error
+  } finally {
+    if (tempCookieFile) unlink(tempCookieFile, () => {})
   }
 }
 
