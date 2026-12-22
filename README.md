@@ -324,6 +324,20 @@ atau fps berbeda, provider tetap men-transcode dengan setelan lama (`libx264
 veryfast`, CRF 23, AAC 128k). Uji di VPS: video 1080p 25fps 3:33 selesai 35 dtk
 (sebelumnya ~10 menit).
 
+### Aturan proyek (v1.4.2)
+
+- **Transcode HD**: utamakan H.264/AAC pada resolusi/fps yang diminta; jika
+  sumber H.264 + AAC dan fps sama → remux (`-c copy -movflags +faststart`);
+  selain itu fallback transcode (`libx264 veryfast`, CRF 23, AAC 128k). Jangan
+  turunkan resolusi hanya demi menghindari transcode.
+- **Antrean job**: provider maks 2 job bersamaan dan 2 job per IP (kelebihan
+  dijawab `429 BUSY`/`RATE_LIMITED`); rate limit default 12 download/10 menit
+  per IP; bot Telegram memproses job satu per satu.
+- **Cookies YouTube**: simpan hanya di `/root/.kinosave/cookies.txt` (chmod
+  600, jangan commit). Ekspor ulang dari jendela privat → login → buka
+  `https://www.youtube.com/robots.txt` → ekspor cookie `youtube.com` (wajib
+  `SID`, `__Secure-1PSID`, `LOGIN_INFO`) → tutup jendela dan jangan dibuka lagi.
+
 ### Deploy ulang provider
 
 ```bash

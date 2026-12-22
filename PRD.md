@@ -6,9 +6,9 @@
 
 | Field | Nilai |
 | --- | --- |
-| Versi dokumen | 1.2 |
-| Tanggal | 2026-12-20 |
-| Catatan | v1.2: cookies YouTube untuk yt-dlp, format selector TikTok/IG fallback, monitor polling retry. |
+| Versi dokumen | 1.4.2 |
+| Tanggal | 2026-12-22 |
+| Catatan | v1.4.2: remux HD tanpa transcode (H.264/AAC + fps cocok), fallback transcode, aturan proyek transcode/antrean/cookies. |
 | Owner | Farhan (kinosave.han06.web.id) |
 | Status | Dipakai (v0.1.0 ter-install di Windows) |
 | Repo | `github.com/Farhan-L4h/kinosave` |
@@ -472,6 +472,29 @@ cookies di-dedupe 24 jam. Restart manual lewat `kinosave-ctl restart` /
 9. **Tes kecil** — setelah ubah, jalankan `node --check`, build, curl endpoint;
    jangan jalankan suite besar.
 10. **Bahasa** — balas user dalam Bahasa Indonesia, singkat.
+11. **Transcode HD hemat waktu** — untuk unduhan video, utamakan format H.264/AAC
+    pada resolusi dan fps yang diminta (`--format-sort
+    res,fps,vcodec:h264,acodec:m4a,proto`); resolusi tidak boleh turun hanya
+    demi H.264. Jika sumber sudah H.264 + AAC dan fps-nya sama dengan
+    permintaan, remux (`ffmpeg -c copy -movflags +faststart`) tanpa transcode
+    ulang. Jika codec atau fps berbeda, wajib fallback transcode (`libx264`,
+    `-preset veryfast`, `-crf 23`, `-r <fps>`, AAC 128k) dan hasil harus sesuai
+    resolusi + fps yang diminta. Uji VPS: 1080p 25fps remux 35 dtk; 25→30 fps
+    fallback 413 dtk (hasil 1080p 30fps).
+12. **Antrean & batas job** — provider memproses maksimal 2 job bersamaan
+    (`MAX_CONCURRENT=2`) dan maksimal 2 job aktif per IP (`MAX_ACTIVE_PER_IP=2`);
+    kelebihan dijawab `429 BUSY`/`RATE_LIMITED`, tidak diantrekan tanpa batas.
+    Rate limit default 12 download/10 menit per IP (metadata 40/10 menit). Bot
+    Telegram memproses job antrean satu per satu secara berurutan (`enqueue`).
+13. **Cookies YouTube** — simpan hanya di VPS (`/root/.kinosave/cookies.txt`,
+    chmod 600, jangan pernah masuk Git). Ekspor ulang lewat jendela
+    privat/incognito satu tab → login YouTube → buka
+    `https://www.youtube.com/robots.txt` → ekspor cookie `youtube.com` (wajib
+    ada `SID`, `__Secure-1PSID`, `LOGIN_INFO`) → tutup jendela privat dan jangan
+    buka lagi. Provider memakai salinan sementara per request dan
+    menghapusnya; file utama tidak boleh berubah/terpotong. Jika yt-dlp
+    melaporkan cookies "rotated/no longer valid", minta ekspor baru; jangan
+    pakai file cookies besar berisi domain campur.
 
 ### Update v1.3 — keamanan, observability, dan operasional
 
