@@ -313,6 +313,17 @@ Catatan: provider menyalin file cookies ke file sementara untuk tiap request ke
 yt-dlp. Jadi yt-dlp tidak menimpa atau memotong `/root/.kinosave/cookies.txt`
 (misalnya menghapus `SID`) dan beberapa unduhan bisa berjalan bersamaan.
 
+### Unduhan HD tanpa transcode ulang (v1.4.2)
+
+Provider memprioritaskan format H.264/AAC (mp4) pada resolusi dan fps yang
+diminta (`--format-sort res,fps,vcodec:h264,acodec:m4a,proto`). Jika file sumber
+dari yt-dlp sudah H.264 + AAC dan fps-nya sama dengan permintaan, provider hanya
+me-remux (`ffmpeg -c copy -movflags +faststart`) tanpa transcode ulang, sehingga
+unduhan HD selesai cepat tanpa menurunkan kualitas. Jika sumber bukan H.264/AAC
+atau fps berbeda, provider tetap men-transcode dengan setelan lama (`libx264
+veryfast`, CRF 23, AAC 128k). Uji di VPS: video 1080p 25fps 3:33 selesai 35 dtk
+(sebelumnya ~10 menit).
+
 ### Deploy ulang provider
 
 ```bash

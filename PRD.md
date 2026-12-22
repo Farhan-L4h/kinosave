@@ -367,6 +367,15 @@ ada.
   memanggil yt-dlp (yt-dlp menulis ulang file `--cookies` saat selesai). File
   utama `/root/.kinosave/cookies.txt` tidak berubah atau terpotong (mis. `SID`,
   `__Secure-1PSID`, `LOGIN_INFO` hilang) dan aman untuk job bersamaan.
+- Sejak v1.4.2: untuk unduhan video, provider memprioritaskan format H.264/AAC
+  (`--format-sort res,fps,vcodec:h264,acodec:m4a,proto`). Di `runDownload`,
+  ffprobe memeriksa file hasil merge yt-dlp; jika video `h264`, audio `aac`, dan
+  fps sumber sama dengan fps yang diminta, file di-remux dengan
+  `ffmpeg -c copy -movflags +faststart` tanpa transcode ulang. Selain kondisi
+  itu (codec lain, mis. VP9/AV1/Opus, atau fps berbeda), provider tetap memakai
+  transcode lama (`libx264 -preset veryfast -crf 23`, AAC 128k, `-r fps`).
+  Hasil uji VPS: unduhan 1080p 25fps (3:33) selesai 35 dtk total (sebelumnya
+  ±10 menit) dan output tetap h264/aac 1920x1080 25fps.
 - Format selector diperluas dengan fallback `.../best[height<=...]/best` agar
   TikTok/IG yang tidak punya format terpisah tetap bisa diunduh.
 - Monitor: `polling error: fetch failed` adalah error jaringan sementara; bot

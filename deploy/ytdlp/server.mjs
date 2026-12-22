@@ -325,6 +325,9 @@ async function runDownload({ url, platform, quality, fps, format, outputTemplate
     args.push('--extract-audio', '--audio-format', 'mp3', '--audio-quality', '128K')
   } else {
     args.push('--format', `bestvideo[height<=${quality}][fps<=${fps}]+bestaudio/best[height<=${quality}][fps<=${fps}]/best[height<=${quality}]/best`, '--merge-output-format', 'mp4')
+    // Pilih H.264/AAC (mp4) lebih dulu agar sumber dengan fps yang cocok
+    // bisa di-remux tanpa transcode; resolusi dan fps tetap prioritas utama.
+    args.push('--format-sort', 'res,fps,vcodec:h264,acodec:m4a,proto')
     args.push('--postprocessor-args', `VideoConvertor:-r ${fps}`)
   }
   args.push(url)
@@ -343,18 +346,43 @@ async function runDownload({ url, platform, quality, fps, format, outputTemplate
     return { title, fps: null }
   }
   onProgress(88)
-  await runCommand('ffmpeg', [
-    '-y',
-    '-i', sourcePath,
-    '-c:v', 'libx264',
-    '-r', String(fps),
-    '-preset', 'veryfast',
-    '-crf', '23',
-    '-c:a', 'aac',
-    '-b:a', '128k',
-    '-movflags', '+faststart',
-    outputPath,
-  ])
+  // Remux cepat hanya jika sumber sudah H.264/AAC dan fps-nya sama dengan
+  // yang diminta; selain itu tetap transcode seperti sebelumnya.
+  let needsTranscode = true
+  try {
+    const probeRaw = await runCommand('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_type,codec_name,avg_frame_rate,r_frame_rate', '-of', 'json', sourcePath])
+    const probe = JSON.parse(probeRaw)
+    const streams = Array.isArray(probe.streams) ? probe.streams : []
+    const videoStream = streams.find((item) => item.codec_type === 'video')
+    const audioStream = streams.find((item) => item.codec_type === 'audio')
+    const parseRate = (value) => {
+      const [num, den] = String(value || '').split('/')
+      const rate = Number(num) / Number(den || 1)
+      return Number.isFinite(rate) ? rate : 0
+    }
+    const sourceFps = parseRate(videoStream?.avg_frame_rate) || parseRate(videoStream?.r_frame_rate)
+    const sourceIsH264 = videoStream?.codec_name === 'h264'
+    const sourceIsAac = audioStream?.codec_name === 'aac'
+    if (sourceIsH264 && sourceIsAac && Math.round(sourceFps) === fps) {
+      logLine(`download ${id}: sumber sudah H.264/AAC ${fps}fps; remux tanpa transcode.`)
+      await runCommand('ffmpeg', ['-y', '-i', sourcePath, '-c', 'copy', '-movflags', '+faststart', outputPath])
+      needsTranscode = false
+    }
+  } catch {}
+  if (needsTranscode) {
+    await runCommand('ffmpeg', [
+      '-y',
+      '-i', sourcePath,
+      '-c:v', 'libx264',
+      '-r', String(fps),
+      '-preset', 'veryfast',
+      '-crf', '23',
+      '-c:a', 'aac',
+      '-b:a', '128k',
+      '-movflags', '+faststart',
+      outputPath,
+    ])
+  }
   unlink(sourcePath, () => {})
   if (statSync(outputPath).size > maxFileBytes) {
     unlink(outputPath, () => {})
