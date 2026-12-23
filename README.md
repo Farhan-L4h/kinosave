@@ -337,8 +337,11 @@ menulis ulang file utama dan cookie login (`SID`, `__Secure-1PSID`,
 job per percobaan lalu menghapusnya; cookies lengkap di VPS dipulihkan; `tg()`
 retry jaringan sementara (3 kali, jeda 1 s/2 s) untuk panggilan JSON; monitor
 mengabaikan `info gagal` (bot-check/error jaringan) dan `update error ... fetch
-failed`. Hasil uji: `/api/info` `ErKahzSC-ck` kembali normal (360-2160p, 30/60
-fps).
+failed`. Hasil uji: setelah restore cookies lengkap, `/api/info` `ErKahzSC-ck`
+sempat normal (360-2160p, 30/60 fps), lalu yt-dlp melaporkan `The provided
+YouTube account cookies are no longer valid` (sesi cookies sudah dirotasi).
+Ekspor ulang cookies dari jendela privat baru (lihat aturan Cookies YouTube)
+agar unduhan YouTube stabil.
 
 ### Aturan proyek (v1.4.3)
 

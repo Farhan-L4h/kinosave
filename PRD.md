@@ -382,7 +382,10 @@ ada.
   ulang file utama dan menghapus cookie login (`SID`, `__Secure-1PSID`,
   `LOGIN_INFO`); akibatnya `/api/info` dan unduhan YouTube kena bot-check.
   Setelah restore cookies lengkap + perbaikan ini, `/api/info` video
-  `ErKahzSC-ck` kembali normal (resolusi 360-2160, fps 30/60).
+  `ErKahzSC-ck` sempat normal (resolusi 360-2160, fps 30/60), tetapi yt-dlp
+  kemudian melaporkan `The provided YouTube account cookies are no longer
+  valid` (sesi cookies sudah dirotasi YouTube). Perlu ekspor ulang cookies
+  dari jendela privat baru agar unduhan YouTube stabil (aturan 13).
 - Format selector diperluas dengan fallback `.../best[height<=...]/best` agar
   TikTok/IG yang tidak punya format terpisah tetap bisa diunduh.
 - Monitor: `polling error: fetch failed` adalah error jaringan sementara; bot
@@ -523,6 +526,6 @@ cookies di-dedupe 24 jam. Restart manual lewat `kinosave-ctl restart` /
 
 ### Update v1.4.3 — cookies bot aman & alert lebih tenang
 
-- **Bot tidak lagi merusak cookies**: `bot.mjs` menyalin `COOKIES_FILE` ke file sementara per percobaan yt-dlp (di folder job) dan menghapusnya; file utama `/root/.kinosave/cookies.txt` tidak berubah. Penyebab insiden 2026-12-23: file cookies di VPS tinggal 17 cookie (tanpa `SID`, `__Secure-1PSID`, `LOGIN_INFO`) sehingga YouTube bot-check; setelah restore cookies lengkap (24 cookie), `/api/info` video `ErKahzSC-ck` kembali normal.
+- **Bot tidak lagi merusak cookies**: `bot.mjs` menyalin `COOKIES_FILE` ke file sementara per percobaan yt-dlp (di folder job) dan menghapusnya; file utama `/root/.kinosave/cookies.txt` tidak berubah. Penyebab insiden 2026-12-23: file cookies di VPS tinggal 17 cookie (tanpa `SID`, `__Secure-1PSID`, `LOGIN_INFO`) sehingga YouTube bot-check; cookies lengkap (24 cookie) sudah direstore ke VPS. `/api/info` `ErKahzSC-ck` sempat normal setelah restore, lalu yt-dlp mendeteksi sesi cookies sudah dirotasi (`The provided YouTube account cookies are no longer valid`), jadi masih perlu ekspor ulang cookies dari jendela privat baru.
 - **Retry jaringan Telegram**: `tg()` di bot mengulang hingga 3 kali (jeda 1 s, 2 s) untuk error jaringan sementara pada panggilan JSON (`fetch failed`, timeout, ECONNRESET, dll.); upload file (FormData) tidak diulang.
 - **Filter monitor**: baris `info gagal: ...` (bot-check/error jaringan) dan `update error: ... fetch failed` di `bot.log` diabaikan monitor; alert layanan tetap berjalan.
