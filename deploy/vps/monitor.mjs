@@ -1,6 +1,7 @@
 // KinoSave Monitor - kirim log error + notifikasi service mati/restart ke Telegram
 // Zero dependencies, Node 22+
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync, statSync, statfsSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync, statSync } from 'node:fs'
+import { createServer } from 'node:net'
 import { join } from 'node:path'
 
 const TOKEN = (process.env.TELEGRAM_BOT_TOKEN || '').trim()
@@ -13,13 +14,12 @@ const RUN_DIR = process.env.RUN_DIR || '/run/kinosave'
 // VPS memakai overlay host bersama: statfs/df menampilkan sisa disk host,
 // bukan kuota VPS (15 GB). Jadi batasi pemakaian data KinoSave sendiri.
 const STORAGE_LIMIT_BYTES = Number(process.env.STORAGE_LIMIT_GB || 8) * 1024 * 1024 * 1024
-const HOST_MIN_FREE_BYTES = 64 * 1024 * 1024
 const TMP_ROOT = process.env.BOT_TMP_DIR || '/var/tmp/kinosave-bot'
 const DATA_DIRS = ['/opt/kinosave/downloads', TMP_ROOT, LOG_DIR]
 const TAIL_FILES = ['api.log', 'bot.log', 'tunnel.log', 'alerts.log']
 const SERVICES = ['api', 'bot', 'tunnel']
 const ERROR_RE = /(error|fatal|panic|exception|traceback|unhandled|econnrefused|etimedout|eai_again|out of memory|oom|killed|segfault|gagal|crash|failed|status 5\d\d|-> 5\d\d|\bERR\b)/i
-const IGNORE_RE = /(polling conflict|409|getUpdates: Conflict|polling error:.*(fetch failed|timeout|abort|econn|etimedout|eai_again|socket)|polling jaringan terganggu|update error:.*(fetch failed|timeout|abort|econn|etimedout|eai_again|socket|other side closed|UND_ERR)|info gagal:.*(verifikasi bot|not a bot|sign in to confirm|fetch failed|timeout|abort|econn|etimedout|eai_again|socket|other side closed|UND_ERR|HTTP 5\d\d)|failed to sufficiently increase receive buffer size|UDP Connectivity|QUIC connection failed|local yt-dlp (?:info|download) failed:|yt-dlp YouTube ditolak|POST \/api\/\S+ -> [45]\d\d|Sign in to confirm you.re not a bot|IP address is blocked|Post ini tidak berisi video|Video terlalu panjang)/i
+const IGNORE_RE = /(polling conflict|409|getUpdates: Conflict|polling error:.*(fetch failed|timeout|abort|econn|etimedout|eai_again|socket)|polling jaringan terganggu|update error:.*(fetch failed|timeout|abort|econn|etimedout|eai_again|socket|other side closed|UND_ERR)|info gagal:|failed to sufficiently increase receive buffer size|UDP Connectivity|QUIC connection failed|local yt-dlp (?:info|download) failed:|yt-dlp YouTube ditolak|POST \/api\/\S+ -> [45]\d\d|Sign in to confirm you.re not a bot|IP address is blocked|Post ini tidak berisi video|Video terlalu panjang)/i
 const DEDUPE_WINDOW_MS = 30 * 60 * 1000
 const HEALTH_DEDUPE_MS = 12 * 3600 * 1000
 const COOKIE_DEDUPE_MS = 24 * 3600 * 1000
@@ -192,24 +192,21 @@ async function checkServices() {
   }
 }
 
-function acquireLock(lockFile, name) {
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const fd = openSync(lockFile, 'wx')
-      writeFileSync(fd, String(process.pid))
-      closeSync(fd)
-      return true
-    } catch (error) {
-      if (error?.code !== 'EEXIST') return true
-      let pid = 0
-      try { pid = Number(readFileSync(lockFile, 'utf8').trim()) } catch {}
-      if (pid && pid !== process.pid) {
-        try { process.kill(pid, 0); log(`${name} sudah berjalan (pid ${pid}); instance ini keluar`); return false } catch {}
+// Lock lewat abstract socket Linux: tetap bekerja saat disk penuh (tidak butuh tulis file).
+function acquireLock(name) {
+  return new Promise((resolve) => {
+    const server = createServer()
+    server.once('error', (error) => {
+      if (error?.code === 'EADDRINUSE') {
+        log(`${name} sudah berjalan; instance ini keluar`)
+        resolve(null)
+      } else {
+        log(`lock ${name} error:`, error?.message || error)
+        resolve(server)
       }
-      try { rmSync(lockFile, { force: true }) } catch {}
-    }
-  }
-  return false
+    })
+    server.listen(`\0kinosave-${name}`, () => resolve(server))
+  })
 }
 
 // ---------- Resource watch ----------
@@ -219,11 +216,9 @@ async function checkResources() {
   const now = Date.now()
   try {
     const used = DATA_DIRS.reduce((sum, path) => sum + dirBytes(path), 0)
-    const st = statfsSync('/opt/kinosave')
-    const hostFree = Number(st.bavail) * Number(st.bsize)
-    if ((used >= STORAGE_LIMIT_BYTES || hostFree < HOST_MIN_FREE_BYTES) && !recent('res:disk', 6 * 3600 * 1000)) {
+    if (used >= STORAGE_LIMIT_BYTES && !recent('res:disk', 6 * 3600 * 1000)) {
       mark('res:disk')
-      await send(`💾 KinoSave: penyimpanan hampir penuh (data ${mb(used)} MB / batas ${(STORAGE_LIMIT_BYTES / (1024 * 1024 * 1024)).toFixed(1)} GB, ruang host ${mb(hostFree)} MB).`)
+      await send(`💾 KinoSave: data mencapai ${mb(used)} MB dari batas ${(STORAGE_LIMIT_BYTES / (1024 * 1024 * 1024)).toFixed(1)} GB.`)
     }
   } catch {}
   try {
@@ -333,7 +328,7 @@ async function checkCookieHealth() {
 // ---------- Main ----------
 async function main() {
   try { mkdirSync(RUN_DIR, { recursive: true }) } catch {}
-  if (!acquireLock(join(RUN_DIR, 'monitor.lock'), 'monitor')) process.exit(0)
+  if (!(await acquireLock('monitor'))) process.exit(0)
   try {
     const up = Number(readFileSync('/proc/uptime', 'utf8').split(' ')[0])
     log(`monitor mulai; uptime server ${Math.round(up)}s`)

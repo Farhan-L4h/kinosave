@@ -1,8 +1,9 @@
 // KinoSave Telegram Bot - zero dependencies, Node 22+
 // Menu bubble + resolusi/FPS/audio choices + auto-detect platform
 import { randomBytes } from 'node:crypto'
-import { closeSync, copyFileSync, existsSync, mkdirSync, openAsBlob, openSync, readFileSync, readdirSync, rmSync, statSync, statfsSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, openAsBlob, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { spawn } from 'node:child_process'
+import { createServer } from 'node:net'
 import { join } from 'node:path'
 
 const TOKEN = (process.env.TELEGRAM_BOT_TOKEN || '').trim()
@@ -17,8 +18,8 @@ const LOG_DIR = process.env.LOG_DIR || '/var/log/kinosave'
 // VPS memakai overlay host bersama: statfs/df menampilkan sisa disk host,
 // bukan kuota VPS (15 GB). Jadi batasi pemakaian data KinoSave sendiri.
 const STORAGE_LIMIT_BYTES = Number(process.env.STORAGE_LIMIT_GB || 8) * 1024 * 1024 * 1024
-const HOST_MIN_FREE_BYTES = 64 * 1024 * 1024
 const DATA_DIRS = ['/opt/kinosave/downloads', TMP_ROOT, LOG_DIR]
+const SPACE_ERROR_RE = /no space left on device|enospc|errno 28|could not create temporary directory|failed to extract/i
 const MAX_DURATION_SEC = Number(process.env.MAX_DURATION || 1800)
 const JOB_TIMEOUT_MS = 15 * 60 * 1000
 const PENDING_TTL_MS = 2 * 60 * 60 * 1000
@@ -109,24 +110,21 @@ function rememberJob(chatId, job) {
   } catch {}
 }
 
-function acquireLock(lockFile, name) {
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      const fd = openSync(lockFile, 'wx')
-      writeFileSync(fd, String(process.pid))
-      closeSync(fd)
-      return true
-    } catch (error) {
-      if (error?.code !== 'EEXIST') return true
-      let pid = 0
-      try { pid = Number(readFileSync(lockFile, 'utf8').trim()) } catch {}
-      if (pid && pid !== process.pid) {
-        try { process.kill(pid, 0); log(`${name} sudah berjalan (pid ${pid}); instance ini keluar`); return false } catch {}
+// Lock lewat abstract socket Linux: tetap bekerja saat disk penuh (tidak butuh tulis file).
+function acquireLock(name) {
+  return new Promise((resolve) => {
+    const server = createServer()
+    server.once('error', (error) => {
+      if (error?.code === 'EADDRINUSE') {
+        log(`${name} sudah berjalan; instance ini keluar`)
+        resolve(null)
+      } else {
+        log(`lock ${name} error:`, error?.message || error)
+        resolve(server)
       }
-      try { rmSync(lockFile, { force: true }) } catch {}
-    }
-  }
-  return false
+    })
+    server.listen(`\0kinosave-${name}`, () => resolve(server))
+  })
 }
 
 function createToken() { return randomBytes(6).toString('hex') }
@@ -177,15 +175,8 @@ function storageUsedBytes() {
   return DATA_DIRS.reduce((sum, path) => sum + dirBytes(path), 0)
 }
 
-function hostFreeBytes() {
-  try {
-    const info = statfsSync('/opt/kinosave')
-    return Number(info.bavail) * Number(info.bsize)
-  } catch { return 0 }
-}
-
 function storageFull() {
-  return storageUsedBytes() >= STORAGE_LIMIT_BYTES || hostFreeBytes() < HOST_MIN_FREE_BYTES
+  return storageUsedBytes() >= STORAGE_LIMIT_BYTES
 }
 
 function buildFormatArgs(kind, quality, fps) {
@@ -240,13 +231,26 @@ async function downloadMedia({ dir, url, kind, quality, platform, fps }) {
     }
   }
   let result
-  try {
-    result = await runOnce()
-  } catch (error) {
-    const message = String(error?.message || '')
-    if (platform === 'YouTube' && /403|sign in to confirm|not a bot/i.test(message)) {
-      result = await runOnce(['--extractor-args', 'youtube:player_client=mweb,web_embedded,tv_simply,android_vr'])
-    } else throw error
+  for (let attempt = 1; ; attempt++) {
+    try {
+      result = await runOnce()
+      break
+    } catch (error) {
+      const message = String(error?.message || '')
+      if (SPACE_ERROR_RE.test(message)) {
+        if (attempt < 3) {
+          log(`yt-dlp gagal karena ruang disk penuh; coba ulang (${attempt}/3) dalam ${attempt * 3}s.`)
+          await sleep(3000 * attempt)
+          continue
+        }
+        throw error
+      }
+      if (platform === 'YouTube' && /403|sign in to confirm|not a bot/i.test(message)) {
+        result = await runOnce(['--extractor-args', 'youtube:player_client=mweb,web_embedded,tv_simply,android_vr'])
+        break
+      }
+      throw error
+    }
   }
   const lines = result.stdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
   let file = lines[lines.length - 1]
@@ -262,7 +266,7 @@ async function downloadMedia({ dir, url, kind, quality, platform, fps }) {
 
 function friendlyError(message) {
   if (/DISK_FULL/i.test(message)) return 'Penyimpanan server KinoSave hampir penuh. Coba lagi nanti.'
-  if (/ENOSPC|No space left on device/i.test(message)) return 'Ruang penyimpanan server penuh. Coba lagi nanti.'
+  if (/ruang disk server|penyimpanan server penuh|ENOSPC|No space left on device|Could not create temporary directory|Failed to extract/i.test(message)) return 'Ruang disk server sedang penuh. Coba lagi beberapa saat.'
   if (/ip address is blocked|blocked from accessing/i.test(message)) return 'Platform memblokir server ini untuk post tersebut. Coba pakai link lain.'
   if (/no video|tidak berisi video/i.test(message)) return 'Post ini tidak berisi video yang bisa diunduh.'
   if (/TIMEOUT/i.test(message)) return 'Download terlalu lama dan dihentikan.'
@@ -284,8 +288,8 @@ async function processJob({ chatId, messageId, url, platform, kind, quality, fps
   const edit = (text) => tg('editMessageText', { chat_id: chatId, message_id: messageId, text, disable_web_page_preview: true }).catch(() => {})
   const dir = join(TMP_ROOT, randomBytes(6).toString('hex'))
   try {
-    if (storageFull()) throw new Error('DISK_FULL')
     rememberJob(chatId, { url, platform, kind, quality, fps, title })
+    if (storageFull()) throw new Error('DISK_FULL')
     mkdirSync(dir, { recursive: true })
     await edit('⏳ Mengunduh...')
     const startedAt = Date.now()
@@ -361,10 +365,8 @@ function buildStatus() {
 
   try {
     const used = storageUsedBytes()
-    const hostFree = hostFreeBytes()
     lines.push('', `💾 Penyimpanan KinoSave: ${mb(used)} MB dari batas ${(STORAGE_LIMIT_BYTES / (1024 * 1024 * 1024)).toFixed(1)} GB`)
     lines.push(used >= STORAGE_LIMIT_BYTES ? '   ⚠️ Penyimpanan KinoSave menipis!' : '   ✅ Penyimpanan KinoSave aman')
-    if (hostFree < HOST_MIN_FREE_BYTES) lines.push(`   ⚠️ Ruang host tersisa ${mb(hostFree)} MB`)
   } catch { lines.push('', '💾 Penyimpanan KinoSave: gagal dibaca') }
 
   try {
@@ -641,11 +643,11 @@ async function handleUpdate(update) {
 
 async function main() {
   mkdirSync(RUN_DIR, { recursive: true })
-  if (!acquireLock(join(RUN_DIR, 'bot.lock'), 'bot')) process.exit(0)
+  if (!(await acquireLock('bot'))) process.exit(0)
   mkdirSync(TMP_ROOT, { recursive: true })
   for (const name of readdirSync(TMP_ROOT)) rmSync(join(TMP_ROOT, name), { recursive: true, force: true })
   const me = await tg('getMe').catch(() => null)
-  log(`bot mulai @${me?.username || '?'}; chat diizinkan: ${[...ALLOWED_CHATS].join(', ') || '(kosong!)'}; data ${mb(storageUsedBytes())} MB / ${(STORAGE_LIMIT_BYTES / (1024 * 1024 * 1024)).toFixed(1)} GB; ruang host ${mb(hostFreeBytes())} MB`)
+  log(`bot mulai @${me?.username || '?'}; chat diizinkan: ${[...ALLOWED_CHATS].join(', ') || '(kosong!)'}; data ${mb(storageUsedBytes())} MB / ${(STORAGE_LIMIT_BYTES / (1024 * 1024 * 1024)).toFixed(1)} GB`)
   let offset = 0
   let pollFailures = 0
   for (;;) {

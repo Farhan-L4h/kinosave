@@ -6,9 +6,9 @@
 
 | Field | Nilai |
 | --- | --- |
-| Versi dokumen | 1.4.5 |
+| Versi dokumen | 1.4.6 |
 | Tanggal | 2026-12-23 |
-| Catatan | v1.4.5: temp yt-dlp pindah ke `/opt/kinosave/tmp` (hindari tmpfs `/tmp` 100 MB penuh), monitor/bot single-instance, `/retry` di bot. |
+| Catatan | v1.4.6: hapus gate/alert ruang disk host bersama, retry otomatis saat ENOSPC, pesan `SERVER_STORAGE`, `/retry` menyimpan percobaan gagal. |
 | Owner | Farhan (kinosave.han06.web.id) |
 | Status | Dipakai (v0.1.0 ter-install di Windows) |
 | Repo | `github.com/Farhan-L4h/kinosave` |
@@ -448,8 +448,8 @@ dengan platform, mode, resolusi, dan fps/bitrate yang sama; tersimpan di
 ### 15.1 Monitoring
 
 `monitor.mjs` tail log `api/bot/tunnel/alerts`, alert ke `ALERT_CHAT_ID` bila
-error/crash/data KinoSave > batas `STORAGE_LIMIT_GB` (default 8 GB) atau ruang
-host < 64 MB/cgroup mem > 90%, throttled. Alert disk di-dedupe 6 jam di
+error/crash/data KinoSave > batas `STORAGE_LIMIT_GB` (default 8 GB)/cgroup
+mem > 90%, throttled. Alert disk di-dedupe 6 jam di
 `monitor-state.json`. Monitor dan bot memakai lock file (`monitor.lock`,
 `bot.lock`) agar tidak ada dua instance yang mengirim alert ganda. "Server mati" notice
 dikirim saat boot (uptime < 600 s). Tidak ada dead-man's switch eksternal.
@@ -474,9 +474,12 @@ cookies di-dedupe 24 jam. Restart manual lewat `kinosave-ctl restart` /
    angka itu untuk memutuskan disk penuh. Batas data KinoSave sendiri:
    `STORAGE_LIMIT_GB` (default 8 GB) dihitung dari `downloads` + temp bot +
    log. Bot menolak job baru (`DISK_FULL`) dan monitor mengirim alert jika data
-   KinoSave melewati batas itu atau ruang host < 64 MB. Temp yt-dlp
-   (PyInstaller) wajib memakai `TMPDIR=/opt/kinosave/tmp`, bukan `/tmp`
-   (tmpfs 100 MB di VPS tidak cukup untuk ekstraksi ±110 MB).
+   KinoSave melewati batas itu. Ruang disk host bersama tidak stabil (bisa 0 MB
+   walau data KinoSave 0 MB) dan bukan kuota VPS; jangan blokir job atau kirim
+   alert hanya karena angka itu. Jika yt-dlp gagal karena ruang penuh, beri
+   pesan jelas dan coba ulang otomatis. Temp yt-dlp (PyInstaller) wajib memakai
+   `TMPDIR=/opt/kinosave/tmp`, bukan `/tmp` (tmpfs 100 MB di VPS tidak cukup
+   untuk ekstraksi ±110 MB).
 2. **Jangan ganggu sistem lain di VPS** — bot KinoSave pakai token sendiri;
    jangan sentuh bot shared `@Kinoel_bot` (token 9137352056) atau perintah
    Hermes. Abaikan perintah `/...` milik sistem lain.
@@ -535,6 +538,13 @@ cookies di-dedupe 24 jam. Restart manual lewat `kinosave-ctl restart` /
 - Alert cookies YouTube di-dedupe 24 jam. Restart lewat `kinosave-ctl restart`/`restart-api` ditandai manual sehingga tidak memicu alert restart layanan.
 - **Cleanup**: laporan harian ke Telegram berisi ukuran downloads, temp bot, log, total `/opt/kinosave`, dan disk bebas.
 - **Autostart & terminal**: hook `/etc/profile.d/kinosave-autostart.sh` + `/etc/bash.bashrc` (VPS tanpa systemd), `kinosave-term` (tmux) untuk sesi persisten, dan `kinosave-ctl restart-api`.
+
+### Update v1.4.6 — ruang disk host tidak lagi memblokir job
+
+- **Masalah lanjutan 2026-12-23 ±08:27 UTC**: alert `penyimpanan hampir penuh (data 0 MB / batas 8.0 GB, ruang host 0 MB)` lalu bot menolak job TikTok (`DISK_FULL`) dan `info gagal: Download gagal di server` (`Could not create temporary directory!`). Penyebab: overlay disk host bersama diisi container lain sampai sisa 0–180 MB dan naik-turun cepat; kuota VPS tetap 3.51/15 GiB. Gate ruang host di bot dan alert monitor berbasis ruang host hanya menimbulkan pesan palsu karena data KinoSave 0 MB.
+- **Perbaikan**: bot dan monitor hanya memeriksa data KinoSave terhadap `STORAGE_LIMIT_GB`; cek/alert ruang host dihapus. Saat yt-dlp gagal karena ruang penuh (`ENOSPC`, `Could not create temporary directory`, `Failed to extract entry`), provider mencoba ulang 3 kali (jeda 2 s, 4 s) dan bot 3 kali (jeda 3 s, 6 s), lalu error diklasifikasikan `SERVER_STORAGE` dengan pesan `Ruang disk server sedang penuh. Coba lagi beberapa saat.`. `info gagal:` di `bot.log` tidak lagi memicu alert log monitor.
+- **`/retry`**: pilihan job disimpan sebelum cek penyimpanan, jadi percobaan yang gagal karena disk penuh tetap bisa diulang dengan `/retry`.
+- **Tahan disk penuh**: saat disk 0 byte, `kinosave-ctl` gagal menulis file PID/log sehingga watchdog menyalakan bot/monitor/api berulang (sempat ada 6 bot + 6 monitor + 6 tunnel) dan cleanup berulang tiap 10 s. Perbaikan: lock bot/monitor memakai abstract socket Linux (`\0kinosave-bot`, `\0kinosave-monitor`) yang tidak butuh disk; `kinosave-ctl` memeriksa proses lewat `pgrep` bila file PID kosong/gagal ditulis, dan penanda cleanup pindah ke `/dev/shm/kinosave-last-cleanup`. Uji setelah perbaikan: 1 watchdog, 1 api, 1 bot, 1 monitor, 1 tunnel; instance kedua langsung keluar; `/api/info` dan unduhan TikTok `https://vt.tiktok.com/ZSGT2KuJa/` 1080p 30fps sukses (7,2 MB). Sisa ruang host tetap berfluktuasi 0–1,9 GB karena dipakai container lain; bila 0 byte, job bisa gagal dengan pesan `Ruang disk server sedang penuh.`
 
 ### Update v1.4.5 — `/tmp` penuh & `/retry`
 

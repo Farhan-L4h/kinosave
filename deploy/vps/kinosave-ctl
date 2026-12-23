@@ -8,13 +8,27 @@ LOG_DIR=/var/log/kinosave
 RUN_DIR=/run/kinosave
 WATCHDOG_PID="$RUN_DIR/watchdog.pid"
 WATCHDOG_LOCK="$RUN_DIR/watchdog.lock"
-LAST_CLEANUP="$RUN_DIR/last-cleanup"
+LAST_CLEANUP="/dev/shm/kinosave-last-cleanup"
 BOT_FLAG="$APP_DIR/bot/enabled"
 MAX_LOG_BYTES=2097152
 mkdir -p "$LOG_DIR" "$RUN_DIR" /var/tmp/kinosave-bot /opt/kinosave/downloads
 if [ -f "$ENV_FILE" ]; then set -a; . "$ENV_FILE"; set +a; fi
 
-is_running() { [ -f "$RUN_DIR/$1.pid" ] && kill -0 "$(cat "$RUN_DIR/$1.pid")" 2>/dev/null; }
+is_running() {
+  local name=$1 pid
+  if [ -s "$RUN_DIR/$name.pid" ]; then
+    pid=$(cat "$RUN_DIR/$name.pid" 2>/dev/null)
+    [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && return 0
+  fi
+  # Fallback saat disk penuh dan file PID gagal ditulis.
+  case "$name" in
+    api) pgrep -f "node $APP_DIR/deploy/ytdlp/server.mjs" >/dev/null 2>&1 ;;
+    bot) pgrep -f "node $APP_DIR/bot/bot.mjs" >/dev/null 2>&1 ;;
+    monitor) pgrep -f "node $APP_DIR/bot/monitor.mjs" >/dev/null 2>&1 ;;
+    tunnel) pgrep -f "cloudflared tunnel --config /root/.cloudflared/config.yml run" >/dev/null 2>&1 ;;
+    *) return 1 ;;
+  esac
+}
 
 start_one() {
   name=$1; shift
@@ -48,14 +62,15 @@ watchdog_alive() {
 }
 
 watchdog_pid_alive() {
-  [ -f "$WATCHDOG_PID" ] && kill -0 "$(cat "$WATCHDOG_PID" 2>/dev/null)" 2>/dev/null
+  if [ -s "$WATCHDOG_PID" ] && kill -0 "$(cat "$WATCHDOG_PID" 2>/dev/null)" 2>/dev/null; then return 0; fi
+  pgrep -f 'kinosave-ctl _watchdog' >/dev/null 2>&1
 }
 
 mark_manual_restart() { date +%s > "$RUN_DIR/manual-restart" 2>/dev/null || true; }
 
 run_cleanup() {
   "$APP_DIR/bin/cleanup.sh" >/dev/null 2>&1 || true
-  date +%s > "$LAST_CLEANUP"
+  date +%s > "$LAST_CLEANUP" 2>/dev/null || true
 }
 
 maybe_daily_cleanup() {
@@ -94,12 +109,19 @@ start_watchdog() {
 stop_one() {
   local name=$1 pid
   if is_running "$name"; then
-    pid=$(cat "$RUN_DIR/$name.pid")
-    pkill -TERM -P "$pid" 2>/dev/null
-    kill -TERM "$pid" 2>/dev/null
+    pid=$(cat "$RUN_DIR/$name.pid" 2>/dev/null)
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+      pkill -TERM -P "$pid" 2>/dev/null
+      kill -TERM "$pid" 2>/dev/null
+    fi
+    case "$name" in
+      api) pkill -TERM -f "node $APP_DIR/deploy/ytdlp/server.mjs" 2>/dev/null ;;
+      bot) pkill -TERM -f "node $APP_DIR/bot/bot.mjs" 2>/dev/null ;;
+      monitor) pkill -TERM -f "node $APP_DIR/bot/monitor.mjs" 2>/dev/null ;;
+      tunnel) pkill -TERM -f "cloudflared tunnel --config /root/.cloudflared/config.yml run" 2>/dev/null ;;
+    esac
     sleep 1
-    pkill -KILL -P "$pid" 2>/dev/null
-    kill -KILL "$pid" 2>/dev/null
+    if [ -n "$pid" ]; then pkill -KILL -P "$pid" 2>/dev/null; kill -KILL "$pid" 2>/dev/null; fi
     echo "$name dihentikan"
   fi
   rm -f "$RUN_DIR/$name.pid"
@@ -128,7 +150,18 @@ stop_all() {
 status_all() {
   if watchdog_alive && watchdog_pid_alive; then echo "watchdog: RUN (pid $(cat "$WATCHDOG_PID" 2>/dev/null || echo '?'))"; else echo "watchdog: STOP"; fi
   for name in api bot monitor tunnel; do
-    if is_running "$name"; then echo "$name: RUN (pid $(cat "$RUN_DIR/$name.pid"))"; else echo "$name: STOP"; fi
+    if is_running "$name"; then
+      pid=$(cat "$RUN_DIR/$name.pid" 2>/dev/null)
+      if [ -z "$pid" ]; then
+        case "$name" in
+          api) pid=$(pgrep -f "node $APP_DIR/deploy/ytdlp/server.mjs" | head -1) ;;
+          bot) pid=$(pgrep -f "node $APP_DIR/bot/bot.mjs" | head -1) ;;
+          monitor) pid=$(pgrep -f "node $APP_DIR/bot/monitor.mjs" | head -1) ;;
+          tunnel) pid=$(pgrep -f "cloudflared tunnel --config /root/.cloudflared/config.yml run" | head -1) ;;
+        esac
+      fi
+      echo "$name: RUN (pid ${pid:-?})"
+    else echo "$name: STOP"; fi
   done
   if [ ! -f "$BOT_FLAG" ]; then echo "bot: NONAKTIF (file $BOT_FLAG belum ada)"; fi
 }

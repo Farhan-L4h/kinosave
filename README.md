@@ -298,7 +298,9 @@ platform hanya setelah 2 kegagalan beruntun (dedupe 12 jam; cookies 24 jam).
   log > 2 MB. Log: `/var/log/kinosave/cleanup.log`. Sumber: `deploy/vps/cleanup.sh`.
 - Aturan: jangan biarkan storage membengkak (kuota 15 GB), jangan ganggu
   bot shared `@Kinoel_bot`/Hermes, selalu update PRD & README. Temp yt-dlp
-  wajib di `TMPDIR=/opt/kinosave/tmp` (bukan `/tmp` tmpfs 100 MB).
+  wajib di `TMPDIR=/opt/kinosave/tmp` (bukan `/tmp` tmpfs 100 MB). Jangan
+  blokir job/alert hanya dari sisa disk host bersama (bukan kuota VPS). Lock
+  bot/monitor memakai abstract socket Linux, bukan file lock.
 
 ### Cookies YouTube (v1.2)
 
@@ -343,6 +345,23 @@ sempat normal (360-2160p, 30/60 fps), lalu yt-dlp melaporkan `The provided
 YouTube account cookies are no longer valid` (sesi cookies sudah dirotasi).
 Ekspor ulang cookies dari jendela privat baru (lihat aturan Cookies YouTube)
 agar unduhan YouTube stabil.
+
+### Ruang disk host tidak memblokir job (v1.4.6)
+
+Lanjutan insiden 2026-12-23: ruang disk host bersama sempat 0 MB sehingga bot
+mengirim alert `data 0 MB / batas 8.0 GB, ruang host 0 MB`, menolak job dengan
+`DISK_FULL`, dan yt-dlp gagal `Could not create temporary directory!`. Gate dan
+alert berbasis ruang host dihapus; bot/monitor hanya memeriksa data KinoSave
+terhadap `STORAGE_LIMIT_GB`. yt-dlp di provider dan bot mencoba ulang otomatis
+saat ruang penuh (3 kali, jeda 2–6 s); error menjadi `SERVER_STORAGE` dengan
+pesan `Ruang disk server sedang penuh. Coba lagi beberapa saat.`. Baris
+`info gagal:` di `bot.log` diabaikan monitor. `/retry` menyimpan pilihan job
+sebelum cek penyimpanan, jadi percobaan gagal tetap bisa diulang. Saat disk 0
+byte, `kinosave-ctl` tidak bisa menulis file PID sehingga watchdog menyalakan
+layanan berulang. Perbaikan: bot/monitor pakai lock abstract socket Linux
+(tidak butuh disk), `kinosave-ctl` fallback `pgrep` bila file PID kosong, dan
+penanda cleanup pindah ke `/dev/shm/kinosave-last-cleanup`. Uji: hanya 1
+watchdog/api/bot/monitor/tunnel, unduhan TikTok 1080p 30fps sukses (7,2 MB).
 
 ### `/tmp` penuh, monitor ganda, dan `/retry` (v1.4.5)
 
@@ -413,7 +432,9 @@ tanpa app desktop. Kontrol service: `kinosave-ctl start|stop|restart|status`.
 diabaikan monitor; alert identik di-dedupe 30 menit.
 - Aturan: jangan biarkan storage membengkak (kuota 15 GB), jangan ganggu
   bot shared `@Kinoel_bot`/Hermes, selalu update PRD & README. Temp yt-dlp
-  wajib di `TMPDIR=/opt/kinosave/tmp` (bukan `/tmp` tmpfs 100 MB).
+  wajib di `TMPDIR=/opt/kinosave/tmp` (bukan `/tmp` tmpfs 100 MB). Jangan
+  blokir job/alert hanya dari sisa disk host bersama (bukan kuota VPS). Lock
+  bot/monitor memakai abstract socket Linux, bukan file lock.
 
 ## Alur bot (bubble)
 
