@@ -103,7 +103,8 @@ start_watchdog() {
     sleep 0.5
     watchdog_pid_alive && break
   done
-  ensure_all
+  # ensure_all dijalankan oleh loop watchdog sendiri; jangan dipanggil ganda di sini
+  # agar cloudflared tidak start dua kali (race saat restart).
 }
 
 stop_one() {

@@ -19,7 +19,6 @@ const LOG_DIR = process.env.LOG_DIR || '/var/log/kinosave'
 // bukan kuota VPS (15 GB). Jadi batasi pemakaian data KinoSave sendiri.
 const STORAGE_LIMIT_BYTES = Number(process.env.STORAGE_LIMIT_GB || 8) * 1024 * 1024 * 1024
 const DATA_DIRS = ['/opt/kinosave/downloads', TMP_ROOT, LOG_DIR]
-const SPACE_ERROR_RE = /no space left on device|enospc|errno 28|could not create temporary directory|failed to extract/i
 const MAX_DURATION_SEC = Number(process.env.MAX_DURATION || 1800)
 const JOB_TIMEOUT_MS = 15 * 60 * 1000
 const PENDING_TTL_MS = 2 * 60 * 60 * 1000
@@ -231,26 +230,15 @@ async function downloadMedia({ dir, url, kind, quality, platform, fps }) {
     }
   }
   let result
-  for (let attempt = 1; ; attempt++) {
-    try {
-      result = await runOnce()
-      break
-    } catch (error) {
-      const message = String(error?.message || '')
-      if (SPACE_ERROR_RE.test(message)) {
-        if (attempt < 3) {
-          log(`yt-dlp gagal karena ruang disk penuh; coba ulang (${attempt}/3) dalam ${attempt * 3}s.`)
-          await sleep(3000 * attempt)
-          continue
-        }
-        throw error
-      }
-      if (platform === 'YouTube' && /403|sign in to confirm|not a bot/i.test(message)) {
-        result = await runOnce(['--extractor-args', 'youtube:player_client=mweb,web_embedded,tv_simply,android_vr'])
-        break
-      }
-      throw error
-    }
+  try {
+    result = await runOnce()
+  } catch (error) {
+    const message = String(error?.message || '')
+    // Saat disk penuh: gagal cepat, jangan retry otomatis; user bisa pakai /retry.
+    if (!/no space left on device|enospc|errno 28|could not create temporary directory|failed to extract/i.test(message)
+      && platform === 'YouTube' && /403|sign in to confirm|not a bot/i.test(message)) {
+      result = await runOnce(['--extractor-args', 'youtube:player_client=mweb,web_embedded,tv_simply,android_vr'])
+    } else throw error
   }
   const lines = result.stdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
   let file = lines[lines.length - 1]

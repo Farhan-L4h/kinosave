@@ -6,9 +6,9 @@
 
 | Field | Nilai |
 | --- | --- |
-| Versi dokumen | 1.4.6 |
+| Versi dokumen | 1.4.7 |
 | Tanggal | 2026-12-23 |
-| Catatan | v1.4.6: hapus gate/alert ruang disk host bersama, retry otomatis saat ENOSPC, pesan `SERVER_STORAGE`, `/retry` menyimpan percobaan gagal. |
+| Catatan | v1.4.7: saat disk penuh gagal cepat (tanpa retry otomatis ENOSPC); `/retry` manual yang mengulang. |
 | Owner | Farhan (kinosave.han06.web.id) |
 | Status | Dipakai (v0.1.0 ter-install di Windows) |
 | Repo | `github.com/Farhan-L4h/kinosave` |
@@ -476,8 +476,9 @@ cookies di-dedupe 24 jam. Restart manual lewat `kinosave-ctl restart` /
    log. Bot menolak job baru (`DISK_FULL`) dan monitor mengirim alert jika data
    KinoSave melewati batas itu. Ruang disk host bersama tidak stabil (bisa 0 MB
    walau data KinoSave 0 MB) dan bukan kuota VPS; jangan blokir job atau kirim
-   alert hanya karena angka itu. Jika yt-dlp gagal karena ruang penuh, beri
-   pesan jelas dan coba ulang otomatis. Temp yt-dlp (PyInstaller) wajib memakai
+   alert hanya karena angka itu. Jika yt-dlp gagal karena ruang penuh, gagal
+   cepat dengan pesan jelas (tanpa retry otomatis); `/retry` yang mengulang.
+   Temp yt-dlp (PyInstaller) wajib memakai
    `TMPDIR=/opt/kinosave/tmp`, bukan `/tmp` (tmpfs 100 MB di VPS tidak cukup
    untuk ekstraksi ±110 MB).
 2. **Jangan ganggu sistem lain di VPS** — bot KinoSave pakai token sendiri;
@@ -538,6 +539,11 @@ cookies di-dedupe 24 jam. Restart manual lewat `kinosave-ctl restart` /
 - Alert cookies YouTube di-dedupe 24 jam. Restart lewat `kinosave-ctl restart`/`restart-api` ditandai manual sehingga tidak memicu alert restart layanan.
 - **Cleanup**: laporan harian ke Telegram berisi ukuran downloads, temp bot, log, total `/opt/kinosave`, dan disk bebas.
 - **Autostart & terminal**: hook `/etc/profile.d/kinosave-autostart.sh` + `/etc/bash.bashrc` (VPS tanpa systemd), `kinosave-term` (tmux) untuk sesi persisten, dan `kinosave-ctl restart-api`.
+
+### Update v1.4.7 — gagal cepat saat disk penuh
+
+- Retry otomatis ENOSPC di provider (`server.mjs`) dan bot (`bot.mjs`) dihapus. Saat yt-dlp gagal karena ruang penuh (`ENOSPC`, `Could not create temporary directory`, `Failed to extract`), job langsung gagal dengan pesan `Ruang disk server sedang penuh. Coba lagi beberapa saat.` (provider: `SERVER_STORAGE`). Pengulangan diserahkan ke user lewat `/retry`. Retry khusus bot-check YouTube tetap ada.
+- `start_watchdog` tidak lagi memanggil `ensure_all` (watchdog loop yang menjalankan), sehingga `cloudflared` tidak start dua kali saat restart. Uji setelah restart: 1 watchdog, 1 api, 1 bot, 1 monitor, 1 tunnel; `/api/info` TikTok 200; unduhan bot TikTok 1080p sukses (1,9 MB, 9 dtk).
 
 ### Update v1.4.6 — ruang disk host tidak lagi memblokir job
 

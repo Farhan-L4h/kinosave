@@ -346,15 +346,24 @@ YouTube account cookies are no longer valid` (sesi cookies sudah dirotasi).
 Ekspor ulang cookies dari jendela privat baru (lihat aturan Cookies YouTube)
 agar unduhan YouTube stabil.
 
+### Gagal cepat saat disk penuh (v1.4.7)
+
+Retry otomatis ENOSPC di provider dan bot dihapus. Saat ruang disk penuh,
+yt-dlp langsung gagal dan bot menampilkan pesan `Ruang disk server sedang
+penuh. Coba lagi beberapa saat.` (provider: `SERVER_STORAGE`). User memakai
+`/retry` untuk mengulang. Retry bot-check YouTube tetap berjalan.
+`kinosave-ctl start` tidak lagi memanggil `ensure_all` ganda, jadi hanya ada
+satu `cloudflared` setelah restart.
+
 ### Ruang disk host tidak memblokir job (v1.4.6)
 
 Lanjutan insiden 2026-12-23: ruang disk host bersama sempat 0 MB sehingga bot
 mengirim alert `data 0 MB / batas 8.0 GB, ruang host 0 MB`, menolak job dengan
 `DISK_FULL`, dan yt-dlp gagal `Could not create temporary directory!`. Gate dan
 alert berbasis ruang host dihapus; bot/monitor hanya memeriksa data KinoSave
-terhadap `STORAGE_LIMIT_GB`. yt-dlp di provider dan bot mencoba ulang otomatis
-saat ruang penuh (3 kali, jeda 2–6 s); error menjadi `SERVER_STORAGE` dengan
-pesan `Ruang disk server sedang penuh. Coba lagi beberapa saat.`. Baris
+terhadap `STORAGE_LIMIT_GB`. Saat ruang penuh, error menjadi `SERVER_STORAGE` dengan
+pesan `Ruang disk server sedang penuh. Coba lagi beberapa saat.` (retry
+otomatis dihapus di v1.4.7). Baris
 `info gagal:` di `bot.log` diabaikan monitor. `/retry` menyimpan pilihan job
 sebelum cek penyimpanan, jadi percobaan gagal tetap bisa diulang. Saat disk 0
 byte, `kinosave-ctl` tidak bisa menulis file PID sehingga watchdog menyalakan

@@ -133,7 +133,6 @@ function cookieFileFor(platform) {
   return chosen && existsSync(chosen) ? chosen : null
 }
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms))
 const SPACE_ERROR_RE = /no space left on device|enospc|errno 28|could not create temporary directory|failed to extract/i
 
 function classifyError(raw) {
@@ -265,29 +264,14 @@ async function runYtDlp(args, { platform = '', onStdout } = {}) {
     }
   }
   const fullArgs = [...cookieArgs, ...args]
-  // Ruang disk host bersama bisa naik-turun cepat; coba ulang saat ENOSPC/temp gagal.
-  const runWithSpaceRetry = async (argsToRun) => {
-    for (let attempt = 1; ; attempt++) {
-      try {
-        return await runCommand('yt-dlp', argsToRun, { onStdout })
-      } catch (error) {
-        const message = error instanceof Error ? error.message : ''
-        if (attempt < 3 && SPACE_ERROR_RE.test(message)) {
-          logLine(`yt-dlp gagal karena ruang disk penuh; coba ulang (${attempt}/3) dalam ${attempt * 2}s.`)
-          await sleep(2000 * attempt)
-          continue
-        }
-        throw error
-      }
-    }
-  }
   try {
     try {
-      return await runWithSpaceRetry(fullArgs)
+      return await runCommand('yt-dlp', fullArgs, { onStdout })
     } catch (error) {
       const message = error instanceof Error ? error.message : ''
-      if (platform !== 'youtube') throw error
+      // Saat disk penuh: gagal cepat, jangan retry otomatis; user bisa pakai /retry.
       if (SPACE_ERROR_RE.test(message)) throw error
+      if (platform !== 'youtube') throw error
       const isBotCheck = /sign in to confirm|not a bot|confirm you.re not a bot/i.test(message)
       if (isBotCheck && !cookieFile) {
         throw new Error('YouTube meminta verifikasi bot. Tambahkan cookies ke ' + cookiesFile + ' lalu coba lagi.')
@@ -296,7 +280,7 @@ async function runYtDlp(args, { platform = '', onStdout } = {}) {
         logLine('yt-dlp YouTube ditolak; mencoba ulang dengan player client mweb,web_embedded,tv_simply,android_vr.')
         const url = fullArgs[fullArgs.length - 1]
         const retryArgs = [...fullArgs.slice(0, -1), '--extractor-args', 'youtube:player_client=mweb,web_embedded,tv_simply,android_vr', url]
-        return await runWithSpaceRetry(retryArgs)
+        return await runCommand('yt-dlp', retryArgs, { onStdout })
       }
       throw error
     }
