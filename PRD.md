@@ -6,9 +6,9 @@
 
 | Field | Nilai |
 | --- | --- |
-| Versi dokumen | 1.4.7 |
+| Versi dokumen | 1.4.8 |
 | Tanggal | 2026-12-23 |
-| Catatan | v1.4.7: saat disk penuh gagal cepat (tanpa retry otomatis ENOSPC); `/retry` manual yang mengulang. |
+| Catatan | v1.4.8: hardening `kinosave-ctl` — validasi PID via `/proc`, `setsid` + kill process group, lock ctl di `/dev/shm`, pola `pgrep` anchored. |
 | Owner | Farhan (kinosave.han06.web.id) |
 | Status | Dipakai (v0.1.0 ter-install di Windows) |
 | Repo | `github.com/Farhan-L4h/kinosave` |
@@ -539,6 +539,12 @@ cookies di-dedupe 24 jam. Restart manual lewat `kinosave-ctl restart` /
 - Alert cookies YouTube di-dedupe 24 jam. Restart lewat `kinosave-ctl restart`/`restart-api` ditandai manual sehingga tidak memicu alert restart layanan.
 - **Cleanup**: laporan harian ke Telegram berisi ukuran downloads, temp bot, log, total `/opt/kinosave`, dan disk bebas.
 - **Autostart & terminal**: hook `/etc/profile.d/kinosave-autostart.sh` + `/etc/bash.bashrc` (VPS tanpa systemd), `kinosave-term` (tmux) untuk sesi persisten, dan `kinosave-ctl restart-api`.
+
+### Update v1.4.8 — hardening lock & anti-proses yatim
+
+- **Tinjauan lock abstract socket & fallback `pgrep`**: lock bot/monitor tidak butuh disk. `kinosave-ctl` kini memvalidasi PID di file terhadap cmdline asli di `/proc/<pid>/cmdline` (regex anchored, hanya cocok proses layanan itu) sebelum percaya; PID basi/daur ulang diabaikan dan fallback `pgrep` anchored dipakai. Ini juga mencegah `stop` membunuh proses lain yang kebetulan memakai PID sama (diuji: proses `sleep` yang PID-nya ditulis ke `bot.pid` tetap hidup).
+- **Anti-proses yatim**: layanan dijalankan dalam sesi/process group sendiri (`setsid`), dan `stop_one` mengirim sinyal ke seluruh group, menunggu sampai tidak ada proses hidup di group, lalu `KILL` sisa group sebelum lanjut. Diuji saat unduhan TikTok aktif: setelah restart tidak ada `yt-dlp`/`ffmpeg` yang tertinggal. `stop_watchdog` memakai regex watchdog anchored dan hanya membunuh process group sendiri.
+- **Anti-balapan**: `start|stop|restart|restart-api|ensure|autostart` diserialkan dengan `flock` di `/dev/shm/kinosave-ctl.lock`; lock watchdog dipindah ke `/dev/shm/kinosave-watchdog.lock`. Uji: restart berurutan (4x), dua restart bersamaan, dua `autostart` bersamaan, PID file dihapus/dikosongkan (simulasi disk penuh), `kill -9` bot — hasil akhir selalu 1 watchdog, 1 api, 1 bot, 1 monitor, 1 tunnel; `stop` menyisakan 0 proses; `start` kembali 1 tiap layanan.
 
 ### Update v1.4.7 — gagal cepat saat disk penuh
 

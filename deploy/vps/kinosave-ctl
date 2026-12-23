@@ -7,39 +7,84 @@ ENV_FILE=/opt/kinosave/kinosave.env
 LOG_DIR=/var/log/kinosave
 RUN_DIR=/run/kinosave
 WATCHDOG_PID="$RUN_DIR/watchdog.pid"
-WATCHDOG_LOCK="$RUN_DIR/watchdog.lock"
+# Lock & penanda di tmpfs agar tetap jalan saat disk penuh.
+WATCHDOG_LOCK="/dev/shm/kinosave-watchdog.lock"
+CTL_LOCK="/dev/shm/kinosave-ctl.lock"
 LAST_CLEANUP="/dev/shm/kinosave-last-cleanup"
 BOT_FLAG="$APP_DIR/bot/enabled"
 MAX_LOG_BYTES=2097152
-mkdir -p "$LOG_DIR" "$RUN_DIR" /var/tmp/kinosave-bot /opt/kinosave/downloads
+SETSID=$(command -v setsid || true)
+mkdir -p "$LOG_DIR" "$RUN_DIR" /var/tmp/kinosave-bot /opt/kinosave/downloads 2>/dev/null || true
 if [ -f "$ENV_FILE" ]; then set -a; . "$ENV_FILE"; set +a; fi
 
-is_running() {
-  local name=$1 pid
-  if [ -s "$RUN_DIR/$name.pid" ]; then
-    pid=$(cat "$RUN_DIR/$name.pid" 2>/dev/null)
-    [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null && return 0
-  fi
-  # Fallback saat disk penuh dan file PID gagal ditulis.
-  case "$name" in
-    api) pgrep -f "node $APP_DIR/deploy/ytdlp/server.mjs" >/dev/null 2>&1 ;;
-    bot) pgrep -f "node $APP_DIR/bot/bot.mjs" >/dev/null 2>&1 ;;
-    monitor) pgrep -f "node $APP_DIR/bot/monitor.mjs" >/dev/null 2>&1 ;;
-    tunnel) pgrep -f "cloudflared tunnel --config /root/.cloudflared/config.yml run" >/dev/null 2>&1 ;;
-    *) return 1 ;;
+# Serialisasi start/stop/restart/restart-api supaya dua perintah bersamaan tidak balapan.
+case "${1:-status}" in
+  start|stop|restart|restart-api|ensure|autostart)
+    if exec 8>>"$CTL_LOCK" 2>/dev/null; then
+      flock -w 30 8 2>/dev/null || true
+    fi
+    ;;
+esac
+
+WD_RE='^(/[^ ]*/)?(ba)?sh /usr/local/bin/kinosave-ctl _watchdog$'
+
+# Regex anchored ke seluruh cmdline: tidak boleh cocok dengan shell/editor lain
+# yang kebetulan menyebut path layanan.
+svc_regex() {
+  case "$1" in
+    api) echo "^(/[^ ]*/)?node $APP_DIR/deploy/ytdlp/server\\.mjs$" ;;
+    bot) echo "^(/[^ ]*/)?node $APP_DIR/bot/bot\\.mjs$" ;;
+    monitor) echo "^(/[^ ]*/)?node $APP_DIR/bot/monitor\\.mjs$" ;;
+    tunnel) echo "^(/[^ ]*/)?cloudflared tunnel --config /root/\\.cloudflared/config\\.yml run$" ;;
+    *) echo "" ;;
   esac
 }
+
+# PID dianggap milik layanan hanya jika proses hidup DAN cmdline-nya cocok
+# (mencegah salah anggap saat PID didaur ulang proses lain).
+pid_matches() {
+  local pid=$1 name=$2 pattern cmdline
+  [ -n "$pid" ] || return 1
+  kill -0 "$pid" 2>/dev/null || return 1
+  pattern=$(svc_regex "$name")
+  [ -n "$pattern" ] || return 1
+  cmdline=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | sed 's/ $//')
+  printf '%s' "$cmdline" | grep -Eq -- "$pattern"
+}
+
+# Cari PID layanan: file PID (jika valid) lalu fallback pgrep saat disk penuh.
+service_pid() {
+  local name=$1 pid pattern
+  pattern=$(svc_regex "$name")
+  [ -n "$pattern" ] || return 1
+  pid=$(cat "$RUN_DIR/$name.pid" 2>/dev/null | tr -d '[:space:]')
+  if pid_matches "$pid" "$name"; then echo "$pid"; return 0; fi
+  pid=$(pgrep -f "$pattern" 2>/dev/null | head -1)
+  [ -n "$pid" ] && { echo "$pid"; return 0; }
+  return 1
+}
+
+is_running() { service_pid "$1" >/dev/null 2>&1; }
 
 start_one() {
   name=$1; shift
   if is_running "$name"; then return 0; fi
-  local log="$LOG_DIR/$name.log" size
+  local log="$LOG_DIR/$name.log" size real
   size=$(stat -c %s "$log" 2>/dev/null || echo 0)
   if [ "$size" -gt "$MAX_LOG_BYTES" ]; then : > "$log"; fi
   cd "$APP_DIR" || return 1
-  echo "$(date -u +%FT%TZ) [watchdog] start $name" >> "$log"
-  nohup "$@" >> "$log" 2>&1 < /dev/null 9>&- &
-  echo $! > "$RUN_DIR/$name.pid"
+  echo "$(date -u +%FT%TZ) [watchdog] start $name" >> "$log" 2>/dev/null || true
+  # setsid: layanan punya process group sendiri; stop bisa membunuh anak
+  # prosesnya (yt-dlp/ffmpeg) juga sehingga tidak ada proses yatim.
+  if [ -n "$SETSID" ]; then
+    setsid nohup "$@" >> "$log" 2>&1 < /dev/null 8>&- 9>&- &
+  else
+    nohup "$@" >> "$log" 2>&1 < /dev/null 8>&- 9>&- &
+  fi
+  echo $! > "$RUN_DIR/$name.pid" 2>/dev/null || true
+  sleep 0.2
+  real=$(service_pid "$name" 2>/dev/null || true)
+  [ -n "$real" ] && echo "$real" > "$RUN_DIR/$name.pid" 2>/dev/null || true
 }
 
 ensure_one() {
@@ -62,8 +107,13 @@ watchdog_alive() {
 }
 
 watchdog_pid_alive() {
-  if [ -s "$WATCHDOG_PID" ] && kill -0 "$(cat "$WATCHDOG_PID" 2>/dev/null)" 2>/dev/null; then return 0; fi
-  pgrep -f 'kinosave-ctl _watchdog' >/dev/null 2>&1
+  local pid cmdline
+  pid=$(cat "$WATCHDOG_PID" 2>/dev/null | tr -d '[:space:]')
+  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+    cmdline=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | sed 's/ $//')
+    printf '%s' "$cmdline" | grep -Eq -- "$WD_RE" && return 0
+  fi
+  pgrep -f "$WD_RE" >/dev/null 2>&1
 }
 
 mark_manual_restart() { date +%s > "$RUN_DIR/manual-restart" 2>/dev/null || true; }
@@ -82,9 +132,9 @@ maybe_daily_cleanup() {
 }
 
 watchdog_main() {
-  exec 9>"$WATCHDOG_LOCK" || exit 1
+  exec 9>>"$WATCHDOG_LOCK" || exit 1
   flock -n 9 || exit 0
-  echo $$ > "$WATCHDOG_PID"
+  echo $$ > "$WATCHDOG_PID" 2>/dev/null || true
   trap 'rm -f "$WATCHDOG_PID"; exit 0' TERM INT
   while true; do
     maybe_daily_cleanup
@@ -97,8 +147,12 @@ watchdog_main() {
 start_watchdog() {
   if watchdog_alive && watchdog_pid_alive; then return 0; fi
   if watchdog_alive; then stop_watchdog; sleep 1; fi
-  rm -f "$WATCHDOG_PID"
-  nohup "$0" _watchdog >> "$LOG_DIR/watchdog.log" 2>&1 < /dev/null &
+  rm -f "$WATCHDOG_PID" 2>/dev/null || true
+  if [ -n "$SETSID" ]; then
+    setsid nohup "$0" _watchdog >> "$LOG_DIR/watchdog.log" 2>&1 < /dev/null 8>&- &
+  else
+    nohup "$0" _watchdog >> "$LOG_DIR/watchdog.log" 2>&1 < /dev/null 8>&- &
+  fi
   for _ in 1 2 3 4 5 6 7 8 9 10; do
     sleep 0.5
     watchdog_pid_alive && break
@@ -107,37 +161,95 @@ start_watchdog() {
   # agar cloudflared tidak start dua kali (race saat restart).
 }
 
-stop_one() {
-  local name=$1 pid
-  if is_running "$name"; then
-    pid=$(cat "$RUN_DIR/$name.pid" 2>/dev/null)
-    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
-      pkill -TERM -P "$pid" 2>/dev/null
-      kill -TERM "$pid" 2>/dev/null
+# Kirim sinyal ke process group layanan bila ia pemimpin grup sendiri
+# (hasil setsid); selain itu ke PID + anak langsungnya.
+signal_pids() {
+  local sig=$1; shift
+  local mypgid p pgid
+  mypgid=$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ')
+  for p in "$@"; do
+    [ -n "$p" ] || continue
+    kill -0 "$p" 2>/dev/null || continue
+    pgid=$(ps -o pgid= -p "$p" 2>/dev/null | tr -d ' ')
+    if [ -n "$pgid" ] && [ "$pgid" = "$p" ] && [ "$pgid" != "$mypgid" ] && [ "$pgid" != "1" ]; then
+      kill "-$sig" -- "-$pgid" 2>/dev/null
+    else
+      pkill "-$sig" -P "$p" 2>/dev/null
+      kill "-$sig" "$p" 2>/dev/null
     fi
-    case "$name" in
-      api) pkill -TERM -f "node $APP_DIR/deploy/ytdlp/server.mjs" 2>/dev/null ;;
-      bot) pkill -TERM -f "node $APP_DIR/bot/bot.mjs" 2>/dev/null ;;
-      monitor) pkill -TERM -f "node $APP_DIR/bot/monitor.mjs" 2>/dev/null ;;
-      tunnel) pkill -TERM -f "cloudflared tunnel --config /root/.cloudflared/config.yml run" 2>/dev/null ;;
-    esac
-    sleep 1
-    if [ -n "$pid" ]; then pkill -KILL -P "$pid" 2>/dev/null; kill -KILL "$pid" 2>/dev/null; fi
+  done
+}
+
+group_alive() {
+  ps -eo pgid= 2>/dev/null | tr -d ' ' | grep -qx "$1"
+}
+
+stop_one() {
+  local name=$1 pattern pids pid mypgid p pgid groups g left
+  pattern=$(svc_regex "$name")
+  [ -n "$pattern" ] || return 0
+  pids=$(pgrep -f "$pattern" 2>/dev/null || true)
+  pid=$(cat "$RUN_DIR/$name.pid" 2>/dev/null | tr -d '[:space:]')
+  if pid_matches "$pid" "$name"; then pids="$pids $pid"; fi
+  pids=$(printf '%s\n' $pids | sort -u | tr '\n' ' ')
+  groups=""
+  if [ -n "${pids// /}" ]; then
+    mypgid=$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ')
+    for p in $pids; do
+      pgid=$(ps -o pgid= -p "$p" 2>/dev/null | tr -d ' ')
+      if [ -n "$pgid" ] && [ "$pgid" = "$p" ] && [ "$pgid" != "$mypgid" ] && [ "$pgid" != "1" ]; then
+        case " $groups " in *" $pgid "*) ;; *) groups="$groups $pgid" ;; esac
+      fi
+    done
+    signal_pids TERM $pids
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      sleep 0.5
+      left=0
+      pgrep -f "$pattern" >/dev/null 2>&1 && left=1
+      for g in $groups; do group_alive "$g" && left=1; done
+      [ "$left" -eq 0 ] && break
+    done
+    pids=$(pgrep -f "$pattern" 2>/dev/null || true)
+    [ -n "${pids// /}" ] && signal_pids KILL $pids
+    for g in $groups; do
+      group_alive "$g" && kill -KILL -- "-$g" 2>/dev/null
+    done
     echo "$name dihentikan"
   fi
-  rm -f "$RUN_DIR/$name.pid"
+  rm -f "$RUN_DIR/$name.pid" 2>/dev/null || true
 }
 
 stop_watchdog() {
-  local pid
-  if [ -f "$WATCHDOG_PID" ]; then
-    pid=$(cat "$WATCHDOG_PID")
-    kill -TERM "$pid" 2>/dev/null
-    sleep 1
-    kill -KILL "$pid" 2>/dev/null
+  local pid pids p pgid mypgid cmdline
+  pids=$(pgrep -f "$WD_RE" 2>/dev/null || true)
+  pid=$(cat "$WATCHDOG_PID" 2>/dev/null | tr -d '[:space:]')
+  if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+    cmdline=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null | sed 's/ $//')
+    printf '%s' "$cmdline" | grep -Eq -- "$WD_RE" && pids="$pids $pid"
   fi
-  pkill -f 'kinosave-ctl _watchdog' 2>/dev/null
-  rm -f "$WATCHDOG_PID"
+  pids=$(printf '%s\n' $pids | sort -u | tr '\n' ' ')
+  if [ -n "${pids// /}" ]; then
+    mypgid=$(ps -o pgid= -p $$ 2>/dev/null | tr -d ' ')
+    for p in $pids; do
+      pgid=$(ps -o pgid= -p "$p" 2>/dev/null | tr -d ' ')
+      if [ -n "$pgid" ] && [ "$pgid" = "$p" ] && [ "$pgid" != "$mypgid" ] && [ "$pgid" != "1" ]; then
+        kill -TERM -- "-$pgid" 2>/dev/null
+      else
+        kill -TERM "$p" 2>/dev/null
+      fi
+    done
+    sleep 1
+    for p in $pids; do
+      kill -0 "$p" 2>/dev/null || continue
+      pgid=$(ps -o pgid= -p "$p" 2>/dev/null | tr -d ' ')
+      if [ -n "$pgid" ] && [ "$pgid" = "$p" ] && [ "$pgid" != "$mypgid" ] && [ "$pgid" != "1" ]; then
+        kill -KILL -- "-$pgid" 2>/dev/null
+      else
+        kill -KILL "$p" 2>/dev/null
+      fi
+    done
+  fi
+  rm -f "$WATCHDOG_PID" 2>/dev/null || true
 }
 
 stop_all() {
@@ -149,20 +261,14 @@ stop_all() {
 }
 
 status_all() {
-  if watchdog_alive && watchdog_pid_alive; then echo "watchdog: RUN (pid $(cat "$WATCHDOG_PID" 2>/dev/null || echo '?'))"; else echo "watchdog: STOP"; fi
+  local pid
+  if watchdog_alive && watchdog_pid_alive; then
+    pid=$(cat "$WATCHDOG_PID" 2>/dev/null | tr -d '[:space:]')
+    [ -n "$pid" ] || pid=$(pgrep -f "$WD_RE" | head -1)
+    echo "watchdog: RUN (pid ${pid:-?})"
+  else echo "watchdog: STOP"; fi
   for name in api bot monitor tunnel; do
-    if is_running "$name"; then
-      pid=$(cat "$RUN_DIR/$name.pid" 2>/dev/null)
-      if [ -z "$pid" ]; then
-        case "$name" in
-          api) pid=$(pgrep -f "node $APP_DIR/deploy/ytdlp/server.mjs" | head -1) ;;
-          bot) pid=$(pgrep -f "node $APP_DIR/bot/bot.mjs" | head -1) ;;
-          monitor) pid=$(pgrep -f "node $APP_DIR/bot/monitor.mjs" | head -1) ;;
-          tunnel) pid=$(pgrep -f "cloudflared tunnel --config /root/.cloudflared/config.yml run" | head -1) ;;
-        esac
-      fi
-      echo "$name: RUN (pid ${pid:-?})"
-    else echo "$name: STOP"; fi
+    if pid=$(service_pid "$name"); then echo "$name: RUN (pid $pid)"; else echo "$name: STOP"; fi
   done
   if [ ! -f "$BOT_FLAG" ]; then echo "bot: NONAKTIF (file $BOT_FLAG belum ada)"; fi
 }

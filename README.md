@@ -300,7 +300,8 @@ platform hanya setelah 2 kegagalan beruntun (dedupe 12 jam; cookies 24 jam).
   bot shared `@Kinoel_bot`/Hermes, selalu update PRD & README. Temp yt-dlp
   wajib di `TMPDIR=/opt/kinosave/tmp` (bukan `/tmp` tmpfs 100 MB). Jangan
   blokir job/alert hanya dari sisa disk host bersama (bukan kuota VPS). Lock
-  bot/monitor memakai abstract socket Linux, bukan file lock.
+  bot/monitor memakai abstract socket Linux, bukan file lock. Layanan VPS
+  wajib satu instance per nama; `stop` wajib mematikan seluruh process group.
 
 ### Cookies YouTube (v1.2)
 
@@ -345,6 +346,18 @@ sempat normal (360-2160p, 30/60 fps), lalu yt-dlp melaporkan `The provided
 YouTube account cookies are no longer valid` (sesi cookies sudah dirotasi).
 Ekspor ulang cookies dari jendela privat baru (lihat aturan Cookies YouTube)
 agar unduhan YouTube stabil.
+
+### Hardening lock & anti-proses yatim (v1.4.8)
+
+`kinosave-ctl` memvalidasi PID di file terhadap cmdline `/proc/<pid>/cmdline`
+(regex anchored) sebelum percaya; PID basi/daur ulang diabaikan dan fallback
+`pgrep` anchored dipakai, jadi `stop` tidak membunuh proses lain. Layanan
+dijalankan dengan `setsid`; `stop_one` mematikan seluruh process group dan
+menunggu sampai bersih (uji restart saat unduhan aktif: tidak ada yt-dlp/ffmpeg
+yatim). Perintah `start|stop|restart|restart-api|ensure|autostart` diserialkan
+dengan `flock` di `/dev/shm`; lock watchdog juga di `/dev/shm`. Uji: restart
+berurutan/bersamaan, `autostart` ganda, PID file hilang/kosong, `kill -9` bot →
+hasil akhir 1 watchdog, 1 api, 1 bot, 1 monitor, 1 tunnel.
 
 ### Gagal cepat saat disk penuh (v1.4.7)
 
@@ -443,7 +456,8 @@ diabaikan monitor; alert identik di-dedupe 30 menit.
   bot shared `@Kinoel_bot`/Hermes, selalu update PRD & README. Temp yt-dlp
   wajib di `TMPDIR=/opt/kinosave/tmp` (bukan `/tmp` tmpfs 100 MB). Jangan
   blokir job/alert hanya dari sisa disk host bersama (bukan kuota VPS). Lock
-  bot/monitor memakai abstract socket Linux, bukan file lock.
+  bot/monitor memakai abstract socket Linux, bukan file lock. Layanan VPS
+  wajib satu instance per nama; `stop` wajib mematikan seluruh process group.
 
 ## Alur bot (bubble)
 
