@@ -6,9 +6,9 @@
 
 | Field | Nilai |
 | --- | --- |
-| Versi dokumen | 1.4.3 |
+| Versi dokumen | 1.4.4 |
 | Tanggal | 2026-12-23 |
-| Catatan | v1.4.3: bot pakai salinan sementara cookies (file utama tidak rusak), retry jaringan Telegram, filter alert monitor bot-check/fetch failed. |
+| Catatan | v1.4.4: cek penyimpanan pakai pemakaian data KinoSave (bukan statfs/df host) agar bot tidak salah `DISK_FULL`. |
 | Owner | Farhan (kinosave.han06.web.id) |
 | Status | Dipakai (v0.1.0 ter-install di Windows) |
 | Repo | `github.com/Farhan-L4h/kinosave` |
@@ -446,7 +446,8 @@ resolusi (mode video default), `/status`, `/id`. Link kosong tanpa mode → menu
 ### 15.1 Monitoring
 
 `monitor.mjs` tail log `api/bot/tunnel/alerts`, alert ke `ALERT_CHAT_ID` bila
-error/crash/disk < 3.5 GB/cgroup mem > 90%, throttled. "Server mati" notice
+error/crash/data KinoSave > batas `STORAGE_LIMIT_GB` (default 8 GB) atau ruang
+host < 256 MB/cgroup mem > 90%, throttled. "Server mati" notice
 dikirim saat boot (uptime < 600 s). Tidak ada dead-man's switch eksternal.
 Error jaringan polling bot (`fetch failed`, timeout, ECONNRESET, dll.) diabaikan
 monitor; alert identik di-dedupe 30 menit (state tersimpan di
@@ -464,7 +465,12 @@ cookies di-dedupe 24 jam. Restart manual lewat `kinosave-ctl restart` /
 
 1. **Kuota VPS 15 GB** — jangan biarkan storage membengkak. Hapus temp setelah
    kirim, purge file hasil di `downloads/` (maks 15 menit server / 1 jam bot),
-   rotasi log > 2 MB. Jaga free disk aman (> 3.5 GB).
+   rotasi log > 2 MB. VPS memakai overlay host bersama, sehingga `df`/`statfs`
+   menampilkan sisa disk host (bisa < 1 GB) dan bukan kuota VPS; jangan pakai
+   angka itu untuk memutuskan disk penuh. Batas data KinoSave sendiri:
+   `STORAGE_LIMIT_GB` (default 8 GB) dihitung dari `downloads` + temp bot +
+   log. Bot menolak job baru (`DISK_FULL`) dan monitor mengirim alert jika data
+   KinoSave melewati batas itu atau ruang host < 256 MB.
 2. **Jangan ganggu sistem lain di VPS** — bot KinoSave pakai token sendiri;
    jangan sentuh bot shared `@Kinoel_bot` (token 9137352056) atau perintah
    Hermes. Abaikan perintah `/...` milik sistem lain.
@@ -523,6 +529,11 @@ cookies di-dedupe 24 jam. Restart manual lewat `kinosave-ctl restart` /
 - Alert cookies YouTube di-dedupe 24 jam. Restart lewat `kinosave-ctl restart`/`restart-api` ditandai manual sehingga tidak memicu alert restart layanan.
 - **Cleanup**: laporan harian ke Telegram berisi ukuran downloads, temp bot, log, total `/opt/kinosave`, dan disk bebas.
 - **Autostart & terminal**: hook `/etc/profile.d/kinosave-autostart.sh` + `/etc/bash.bashrc` (VPS tanpa systemd), `kinosave-term` (tmux) untuk sesi persisten, dan `kinosave-ctl restart-api`.
+
+### Update v1.4.4 — cek penyimpanan tidak salah `DISK_FULL`
+
+- **Penyebab insiden 2026-12-23 08:08 UTC**: bot menolak job (`Error: DISK_FULL`) padahal panel VPS menunjukkan 3.51 GiB dari 15 GiB terpakai. Di dalam VPS, `df`/`statfsSync` membaca overlay host bersama (3.5 TB, sisa ±2.1 GB), bukan kuota VPS. Bot membandingkan sisa host itu dengan batas 3 GB sehingga mengira disk penuh.
+- **Perbaikan**: bot, monitor, dan laporan cleanup tidak lagi memakai sisa disk host sebagai ukuran utama. Batas baru = pemakaian data KinoSave (`/opt/kinosave/downloads` + `/var/tmp/kinosave-bot` + `/var/log/kinosave`) terhadap `STORAGE_LIMIT_GB` (default 8 GB). Job ditolak hanya jika data melewati batas atau ruang host < 256 MB. `/status` bot menampilkan `Penyimpanan KinoSave: X MB dari batas 8.0 GB`; monitor memakai aturan yang sama; laporan cleanup mengganti `Disk bebas` dengan `Data KinoSave: X / 8 GB`.
 
 ### Update v1.4.3 — cookies bot aman & alert lebih tenang
 

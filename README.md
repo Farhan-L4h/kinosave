@@ -343,6 +343,18 @@ YouTube account cookies are no longer valid` (sesi cookies sudah dirotasi).
 Ekspor ulang cookies dari jendela privat baru (lihat aturan Cookies YouTube)
 agar unduhan YouTube stabil.
 
+### Cek penyimpanan anti `DISK_FULL` palsu (v1.4.4)
+
+Insiden 2026-12-23 08:08 UTC: bot menolak job (`Error: DISK_FULL`) padahal
+panel VPS menunjukkan 3.51 GiB dari 15 GiB terpakai. Penyebab: VPS memakai
+overlay host bersama, jadi `df`/`statfs` di dalam VPS menampilkan sisa disk host
+(3.5 TB, sisa ±2.1 GB), bukan kuota VPS 15 GB. Bot dan monitor membandingkan
+angka itu dengan batas 3 / 3.5 GB. Perbaikan: batas kini memakai pemakaian data
+KinoSave sendiri (`downloads` + temp bot + log) terhadap `STORAGE_LIMIT_GB`
+(default 8 GB); job ditolak atau monitor alert hanya jika data melewati batas
+atau ruang host < 256 MB. `/status` bot menampilkan `Penyimpanan KinoSave: X MB
+dari batas 8.0 GB`, dan laporan cleanup menampilkan `Data KinoSave: X / 8 GB`.
+
 ### Aturan proyek (v1.4.3)
 
 - **Transcode HD**: utamakan H.264/AAC pada resolusi/fps yang diminta; jika
@@ -403,6 +415,6 @@ Audio: 320/192/128 kbps.
 - Progress download nyata dari yt-dlp terbaca di status job (`progress` 0-100) dan tampil di web; tombol **COBA LAGI** muncul saat gagal.
 - Error per platform dibedakan (blokir IP, bot-check, butuh login, tanpa video, terlalu panjang, terlalu besar, format tidak tersedia).
 - Monitor VPS mengecek cookies YouTube (SID, `__Secure-1PSID`, `LOGIN_INFO`, umur > 21 hari) dan uji metadata YouTube/TikTok/Instagram tiap 1 jam, dengan alert Telegram.
-- Cleanup harian mengirim laporan pemakaian ke Telegram (downloads, temp bot, log, total `/opt/kinosave`, disk bebas).
+- Cleanup harian mengirim laporan pemakaian ke Telegram (downloads, temp bot, log, total `/opt/kinosave`, data KinoSave / batas).
 - Autostart VPS dipasang di `/etc/profile.d/kinosave-autostart.sh` sebagai cadangan selain `/root/.profile` (VPS memakai tini, tanpa systemd). `kinosave-ctl restart-api` untuk restart provider saja.
 - Terminal persisten: jalankan `kinosave-term` (tmux session `kinosave`) agar pekerjaan panjang tetap hidup walau SSH putus.

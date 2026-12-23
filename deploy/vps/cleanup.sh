@@ -46,17 +46,17 @@ download_files=$(find /opt/kinosave/downloads -type f 2>/dev/null | wc -l)
 bot_tmp_bytes=$(dir_bytes /var/tmp/kinosave-bot)
 log_bytes=$(dir_bytes /var/log/kinosave)
 opt_bytes=$(dir_bytes /opt/kinosave)
-disk_free_kb=$(df -Pk / | awk 'NR==2{print $4+0}')
-disk_free_bytes=$((disk_free_kb * 1024))
+storage_limit_gb=${STORAGE_LIMIT_GB:-8}
+data_bytes=$((download_bytes + bot_tmp_bytes + log_bytes))
 
 report_sent=0
 if [ -n "${TELEGRAM_BOT_TOKEN:-}" ] && [ -n "${ALERT_CHAT_ID:-}" ]; then
-  report=$(printf '📊 KinoSave laporan harian\n\nDownloads: %s (%s file)\nTemp bot: %s\nLog: %s\nTotal /opt/kinosave: %s\nDisk bebas: %s\nCleanup: %s file dihapus, %s log dipotong' \
+  report=$(printf '📊 KinoSave laporan harian\n\nDownloads: %s (%s file)\nTemp bot: %s\nLog: %s\nTotal /opt/kinosave: %s\nData KinoSave: %s / %s GB\nCleanup: %s file dihapus, %s log dipotong' \
     "$(human_bytes "$download_bytes")" "$download_files" \
     "$(human_bytes "$bot_tmp_bytes")" \
     "$(human_bytes "$log_bytes")" \
     "$(human_bytes "$opt_bytes")" \
-    "$(human_bytes "$disk_free_bytes")" \
+    "$(human_bytes "$data_bytes")" "$storage_limit_gb" \
     "$removed_downloads" "$truncated")
   if curl -fsS -m 15 -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
     --data-urlencode "chat_id=${ALERT_CHAT_ID}" \
@@ -66,4 +66,4 @@ if [ -n "${TELEGRAM_BOT_TOKEN:-}" ] && [ -n "${ALERT_CHAT_ID:-}" ]; then
   fi
 fi
 
-echo "$(date -u +%FT%TZ) cleanup ok: downloads_dihapus=$removed_downloads log_dipotong=$truncated disk_free=$(df -h / | awk 'NR==2{print $4}') report_sent=$report_sent" >> "$LOG"
+echo "$(date -u +%FT%TZ) cleanup ok: downloads_dihapus=$removed_downloads log_dipotong=$truncated data=$(human_bytes "$data_bytes") report_sent=$report_sent" >> "$LOG"

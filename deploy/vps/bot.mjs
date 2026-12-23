@@ -13,7 +13,12 @@ const TMP_ROOT = process.env.BOT_TMP_DIR || '/var/tmp/kinosave-bot'
 const YTDLP_BIN = process.env.YTDLP_BIN || 'yt-dlp'
 const COOKIES_FILE = (process.env.COOKIES_FILE || '').trim()
 const MAX_UPLOAD_BYTES = 48 * 1024 * 1024
-const MIN_FREE_BYTES = 3 * 1024 * 1024 * 1024
+const LOG_DIR = process.env.LOG_DIR || '/var/log/kinosave'
+// VPS memakai overlay host bersama: statfs/df menampilkan sisa disk host,
+// bukan kuota VPS (15 GB). Jadi batasi pemakaian data KinoSave sendiri.
+const STORAGE_LIMIT_BYTES = Number(process.env.STORAGE_LIMIT_GB || 8) * 1024 * 1024 * 1024
+const HOST_MIN_FREE_BYTES = 256 * 1024 * 1024
+const DATA_DIRS = ['/opt/kinosave/downloads', TMP_ROOT, LOG_DIR]
 const MAX_DURATION_SEC = Number(process.env.MAX_DURATION || 1800)
 const JOB_TIMEOUT_MS = 15 * 60 * 1000
 const PENDING_TTL_MS = 2 * 60 * 60 * 1000
@@ -112,9 +117,33 @@ function run(command, args, timeoutMs) {
   })
 }
 
-function diskFreeBytes() {
-  const info = statfsSync(TMP_ROOT)
-  return Number(info.bavail) * Number(info.bsize)
+function dirBytes(path) {
+  let total = 0
+  let entries
+  try { entries = readdirSync(path, { withFileTypes: true }) } catch { return 0 }
+  for (const entry of entries) {
+    const full = join(path, entry.name)
+    try {
+      if (entry.isDirectory()) total += dirBytes(full)
+      else if (entry.isFile()) total += statSync(full).size
+    } catch {}
+  }
+  return total
+}
+
+function storageUsedBytes() {
+  return DATA_DIRS.reduce((sum, path) => sum + dirBytes(path), 0)
+}
+
+function hostFreeBytes() {
+  try {
+    const info = statfsSync('/opt/kinosave')
+    return Number(info.bavail) * Number(info.bsize)
+  } catch { return 0 }
+}
+
+function storageFull() {
+  return storageUsedBytes() >= STORAGE_LIMIT_BYTES || hostFreeBytes() < HOST_MIN_FREE_BYTES
 }
 
 function buildFormatArgs(kind, quality, fps) {
@@ -190,7 +219,7 @@ async function downloadMedia({ dir, url, kind, quality, platform, fps }) {
 }
 
 function friendlyError(message) {
-  if (/DISK_FULL/i.test(message)) return 'Ruang penyimpanan server menipis. Coba lagi nanti.'
+  if (/DISK_FULL/i.test(message)) return 'Penyimpanan server KinoSave hampir penuh. Coba lagi nanti.'
   if (/ip address is blocked|blocked from accessing/i.test(message)) return 'Platform memblokir server ini untuk post tersebut. Coba pakai link lain.'
   if (/no video|tidak berisi video/i.test(message)) return 'Post ini tidak berisi video yang bisa diunduh.'
   if (/TIMEOUT/i.test(message)) return 'Download terlalu lama dan dihentikan.'
@@ -212,7 +241,7 @@ async function processJob({ chatId, messageId, url, platform, kind, quality, fps
   const edit = (text) => tg('editMessageText', { chat_id: chatId, message_id: messageId, text, disable_web_page_preview: true }).catch(() => {})
   const dir = join(TMP_ROOT, randomBytes(6).toString('hex'))
   try {
-    if (diskFreeBytes() < MIN_FREE_BYTES) throw new Error('DISK_FULL')
+    if (storageFull()) throw new Error('DISK_FULL')
     mkdirSync(dir, { recursive: true })
     await edit('⏳ Mengunduh...')
     const startedAt = Date.now()
@@ -286,12 +315,12 @@ function buildStatus() {
   lines.push(apiPid && pidAlive(apiPid) ? '   api lokal: port 9001 aktif' : '   api lokal: tidak berjalan')
 
   try {
-    const st = statfsSync('/opt/kinosave')
-    const free = Number(st.bavail) * Number(st.bsize)
-    const total = Number(st.blocks) * Number(st.bsize)
-    lines.push('', `💾 Disk bebas: ${mb(free)} MB dari ${(total / (1024 * 1024 * 1024)).toFixed(1)} GB`)
-    lines.push(free < MIN_FREE_BYTES ? '   ⚠️ Ruang disk menipis!' : '   ✅ Ruang disk aman')
-  } catch { lines.push('', '💾 Disk bebas: gagal dibaca') }
+    const used = storageUsedBytes()
+    const hostFree = hostFreeBytes()
+    lines.push('', `💾 Penyimpanan KinoSave: ${mb(used)} MB dari batas ${(STORAGE_LIMIT_BYTES / (1024 * 1024 * 1024)).toFixed(1)} GB`)
+    lines.push(used >= STORAGE_LIMIT_BYTES ? '   ⚠️ Penyimpanan KinoSave menipis!' : '   ✅ Penyimpanan KinoSave aman')
+    if (hostFree < HOST_MIN_FREE_BYTES) lines.push(`   ⚠️ Ruang host tersisa ${mb(hostFree)} MB`)
+  } catch { lines.push('', '💾 Penyimpanan KinoSave: gagal dibaca') }
 
   try {
     const max = Number(readFileSync('/sys/fs/cgroup/memory.max', 'utf8').trim())
@@ -550,7 +579,7 @@ async function main() {
   mkdirSync(TMP_ROOT, { recursive: true })
   for (const name of readdirSync(TMP_ROOT)) rmSync(join(TMP_ROOT, name), { recursive: true, force: true })
   const me = await tg('getMe').catch(() => null)
-  log(`bot mulai @${me?.username || '?'}; chat diizinkan: ${[...ALLOWED_CHATS].join(', ') || '(kosong!)'}; sisa disk ${mb(diskFreeBytes())} MB`)
+  log(`bot mulai @${me?.username || '?'}; chat diizinkan: ${[...ALLOWED_CHATS].join(', ') || '(kosong!)'}; data ${mb(storageUsedBytes())} MB / ${(STORAGE_LIMIT_BYTES / (1024 * 1024 * 1024)).toFixed(1)} GB; ruang host ${mb(hostFreeBytes())} MB`)
   let offset = 0
   let pollFailures = 0
   for (;;) {

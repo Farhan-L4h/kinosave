@@ -1,6 +1,6 @@
 // KinoSave Monitor - kirim log error + notifikasi service mati/restart ke Telegram
 // Zero dependencies, Node 22+
-import { existsSync, readFileSync, writeFileSync, statSync, statfsSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, writeFileSync, statSync, statfsSync } from 'node:fs'
 import { join } from 'node:path'
 
 const TOKEN = (process.env.TELEGRAM_BOT_TOKEN || '').trim()
@@ -10,7 +10,12 @@ const CHAT = (process.env.ALERT_CHAT_ID || process.env.TELEGRAM_ALLOWED_CHATS ||
 if (!CHAT) { console.error('ALERT_CHAT_ID / TELEGRAM_ALLOWED_CHATS belum diisi'); process.exit(1) }
 const LOG_DIR = process.env.LOG_DIR || '/var/log/kinosave'
 const RUN_DIR = process.env.RUN_DIR || '/run/kinosave'
-const MIN_FREE_BYTES = 3.5 * 1024 * 1024 * 1024
+// VPS memakai overlay host bersama: statfs/df menampilkan sisa disk host,
+// bukan kuota VPS (15 GB). Jadi batasi pemakaian data KinoSave sendiri.
+const STORAGE_LIMIT_BYTES = Number(process.env.STORAGE_LIMIT_GB || 8) * 1024 * 1024 * 1024
+const HOST_MIN_FREE_BYTES = 256 * 1024 * 1024
+const TMP_ROOT = process.env.BOT_TMP_DIR || '/var/tmp/kinosave-bot'
+const DATA_DIRS = ['/opt/kinosave/downloads', TMP_ROOT, LOG_DIR]
 const TAIL_FILES = ['api.log', 'bot.log', 'tunnel.log', 'alerts.log']
 const SERVICES = ['api', 'bot', 'tunnel']
 const ERROR_RE = /(error|fatal|panic|exception|traceback|unhandled|econnrefused|etimedout|eai_again|out of memory|oom|killed|segfault|gagal|crash|failed|status 5\d\d|-> 5\d\d|\bERR\b)/i
@@ -45,6 +50,20 @@ const HEALTH_TARGETS = [
 function log(...args) { console.log(new Date().toISOString(), ...args) }
 function sleep(ms) { return new Promise((r) => setTimeout(r, ms)) }
 function mb(bytes) { return (bytes / (1024 * 1024)).toFixed(0) }
+
+function dirBytes(path) {
+  let total = 0
+  let entries
+  try { entries = readdirSync(path, { withFileTypes: true }) } catch { return 0 }
+  for (const entry of entries) {
+    const full = join(path, entry.name)
+    try {
+      if (entry.isDirectory()) total += dirBytes(full)
+      else if (entry.isFile()) total += statSync(full).size
+    } catch {}
+  }
+  return total
+}
 
 function sanitize(text) {
   return String(text)
@@ -180,11 +199,12 @@ let lastMemAlert = 0
 async function checkResources() {
   const now = Date.now()
   try {
+    const used = DATA_DIRS.reduce((sum, path) => sum + dirBytes(path), 0)
     const st = statfsSync('/opt/kinosave')
-    const free = Number(st.bavail) * Number(st.bsize)
-    if (free < MIN_FREE_BYTES && now - lastDiskAlert > 6 * 3600 * 1000) {
+    const hostFree = Number(st.bavail) * Number(st.bsize)
+    if ((used >= STORAGE_LIMIT_BYTES || hostFree < HOST_MIN_FREE_BYTES) && now - lastDiskAlert > 6 * 3600 * 1000) {
       lastDiskAlert = now
-      await send(`💾 KinoSave: ruang disk server menipis (sisa ${mb(free)} MB).`)
+      await send(`💾 KinoSave: penyimpanan hampir penuh (data ${mb(used)} MB / batas ${(STORAGE_LIMIT_BYTES / (1024 * 1024 * 1024)).toFixed(1)} GB, ruang host ${mb(hostFree)} MB).`)
     }
   } catch {}
   try {
