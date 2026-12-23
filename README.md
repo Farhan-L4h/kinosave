@@ -347,6 +347,13 @@ YouTube account cookies are no longer valid` (sesi cookies sudah dirotasi).
 Ekspor ulang cookies dari jendela privat baru (lihat aturan Cookies YouTube)
 agar unduhan YouTube stabil.
 
+### Keyboard menu cepat bot (v1.4.9)
+
+`/start`, `/menu`, `/help` mengirim keyboard menu cepat persisten di bawah kolom
+pesan (placeholder `Pilih menu cepat...`): `⬇️ Download Video`,
+`🎵 Download Audio`, `📊 Status Server`, `🔁 Ulangi Terakhir`. Tombol langsung
+diproses di `handleMessage`; `🔁 Ulangi Terakhir` memakai logika `/retry`.
+
 ### Hardening lock & anti-proses yatim (v1.4.8)
 
 `kinosave-ctl` memvalidasi PID di file terhadap cmdline `/proc/<pid>/cmdline`

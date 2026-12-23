@@ -6,9 +6,9 @@
 
 | Field | Nilai |
 | --- | --- |
-| Versi dokumen | 1.4.8 |
+| Versi dokumen | 1.4.9 |
 | Tanggal | 2026-12-23 |
-| Catatan | v1.4.8: hardening `kinosave-ctl` — validasi PID via `/proc`, `setsid` + kill process group, lock ctl di `/dev/shm`, pola `pgrep` anchored. |
+| Catatan | v1.4.9: keyboard menu cepat persisten di bot (Download Video/Audio, Status Server, Ulangi Terakhir). |
 | Owner | Farhan (kinosave.han06.web.id) |
 | Status | Dipakai (v0.1.0 ter-install di Windows) |
 | Repo | `github.com/Farhan-L4h/kinosave` |
@@ -445,6 +445,13 @@ resolusi (mode video default), `/retry` (ulangi unduhan terakhir chat itu
 dengan platform, mode, resolusi, dan fps/bitrate yang sama; tersimpan di
 `/run/kinosave/bot-last-jobs.json`), `/status`, `/id`. Link kosong tanpa mode → menu.
 
+Sejak v1.4.9, `/start`, `/menu`, dan `/help` mengirim keyboard menu cepat
+persisten (`reply_markup.keyboard`, `resize_keyboard`, `is_persistent`,
+placeholder `Pilih menu cepat...`) berisi tombol `⬇️ Download Video`,
+`🎵 Download Audio`, `📊 Status Server`, `🔁 Ulangi Terakhir`. Teks tombol
+ditangani di `handleMessage`: pilih mode → minta link; status → `buildStatus()`;
+ulangi → `retryLast()` (sama dengan `/retry`).
+
 ### 15.1 Monitoring
 
 `monitor.mjs` tail log `api/bot/tunnel/alerts`, alert ke `ALERT_CHAT_ID` bila
@@ -539,6 +546,11 @@ cookies di-dedupe 24 jam. Restart manual lewat `kinosave-ctl restart` /
 - Alert cookies YouTube di-dedupe 24 jam. Restart lewat `kinosave-ctl restart`/`restart-api` ditandai manual sehingga tidak memicu alert restart layanan.
 - **Cleanup**: laporan harian ke Telegram berisi ukuran downloads, temp bot, log, total `/opt/kinosave`, dan disk bebas.
 - **Autostart & terminal**: hook `/etc/profile.d/kinosave-autostart.sh` + `/etc/bash.bashrc` (VPS tanpa systemd), `kinosave-term` (tmux) untuk sesi persisten, dan `kinosave-ctl restart-api`.
+
+### Update v1.4.9 — keyboard menu cepat di bot
+
+- `/start`, `/menu`, `/help` sekarang mengirim keyboard menu cepat persisten di bawah kolom pesan (placeholder `Pilih menu cepat...`) dengan tombol `⬇️ Download Video`, `🎵 Download Audio`, `📊 Status Server`, `🔁 Ulangi Terakhir`.
+- Tombol langsung bekerja tanpa mengetik perintah: mode video/audio → bot minta link; Status Server → laporan `buildStatus()`; Ulangi Terakhir → `retryLast()` (logika `/retry`, termasuk simpan pilihan terakhir 7 hari). Pesan inline lama tetap kompatibel lewat `handleCallback`.
 
 ### Update v1.4.8 — hardening lock & anti-proses yatim
 

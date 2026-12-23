@@ -394,16 +394,55 @@ function chunkButtons(items, perRow = 3) {
   return rows
 }
 
+const QUICK_MENU = {
+  video: '⬇️ Download Video',
+  audio: '🎵 Download Audio',
+  status: '📊 Status Server',
+  retry: '🔁 Ulangi Terakhir',
+}
+
 async function sendMenu(chatId) {
   await tg('sendMessage', {
     chat_id: chatId,
-    text: 'KinoSave — pilih aksi:',
+    text: 'KinoSave — pilih menu cepat di bawah ini.\nAtau kirim link YouTube/Instagram/TikTok langsung.',
     reply_markup: {
-      inline_keyboard: [
-        [{ text: '⬇️ Download Video', callback_data: 'kdl|mode|video' }, { text: '🎵 Download Audio', callback_data: 'kdl|mode|audio' }],
-        [{ text: '📊 Cek Status Server', callback_data: 'kdl|status' }],
+      keyboard: [
+        [{ text: QUICK_MENU.video }, { text: QUICK_MENU.audio }],
+        [{ text: QUICK_MENU.status }, { text: QUICK_MENU.retry }],
       ],
+      resize_keyboard: true,
+      is_persistent: true,
+      input_field_placeholder: 'Pilih menu cepat...',
     },
+  })
+}
+
+async function retryLast(chatId) {
+  const last = lastJobs[String(chatId)]
+  if (!last?.url) {
+    await tg('sendMessage', { chat_id: chatId, text: 'Belum ada unduhan untuk diulang. Kirim link dulu.' })
+    return
+  }
+  const kind = last.kind === 'audio' ? 'audio' : 'video'
+  const label = kind === 'audio' ? `audio ${last.quality} kbps` : `${last.quality}p ${last.fps || 30}fps`
+  const sent = await tg('sendMessage', {
+    chat_id: chatId,
+    text: `🔁 Mengulang unduhan terakhir: ${safeTitle(last.title)}\n${last.platform} — ${label}`,
+    disable_web_page_preview: true,
+  })
+  enqueue(() => processJob({
+    chatId, messageId: sent.message_id, url: last.url, platform: last.platform,
+    kind, quality: last.quality, fps: last.fps, title: last.title,
+  }))
+}
+
+async function chooseMode(chatId, mode) {
+  chatState.set(String(chatId), { mode, awaitingLink: true, createdAt: Date.now() })
+  await tg('sendMessage', {
+    chat_id: chatId,
+    text: mode === 'audio'
+      ? '🎵 Mode audio dipilih. Silakan kirim link YouTube/Instagram/TikTok.'
+      : '⬇️ Mode video dipilih. Silakan kirim link YouTube/Instagram/TikTok.',
   })
 }
 
@@ -462,6 +501,18 @@ async function handleMessage(message) {
   const text = (message.text || '').trim()
   if (!text) return
 
+  if (text === QUICK_MENU.video || text === QUICK_MENU.audio) {
+    await chooseMode(chatId, text === QUICK_MENU.audio ? 'audio' : 'video')
+    return
+  }
+  if (text === QUICK_MENU.status) {
+    await tg('sendMessage', { chat_id: chatId, text: buildStatus(), disable_web_page_preview: true })
+    return
+  }
+  if (text === QUICK_MENU.retry) {
+    await retryLast(chatId)
+    return
+  }
 
   if (text === '/start' || text === '/help' || text === '/menu' || /^\/(start|help|menu)(@\w+)?$/i.test(text)) {
     await sendMenu(chatId)
@@ -476,22 +527,7 @@ async function handleMessage(message) {
     return
   }
   if (text === '/retry' || /^\/retry(@\w+)?$/i.test(text)) {
-    const last = lastJobs[String(chatId)]
-    if (!last?.url) {
-      await tg('sendMessage', { chat_id: chatId, text: 'Belum ada unduhan untuk diulang. Kirim link dulu.' })
-      return
-    }
-    const kind = last.kind === 'audio' ? 'audio' : 'video'
-    const label = kind === 'audio' ? `audio ${last.quality} kbps` : `${last.quality}p ${last.fps || 30}fps`
-    const sent = await tg('sendMessage', {
-      chat_id: chatId,
-      text: `🔁 Mengulang unduhan terakhir: ${safeTitle(last.title)}\n${last.platform} — ${label}`,
-      disable_web_page_preview: true,
-    })
-    enqueue(() => processJob({
-      chatId, messageId: sent.message_id, url: last.url, platform: last.platform,
-      kind, quality: last.quality, fps: last.fps, title: last.title,
-    }))
+    await retryLast(chatId)
     return
   }
 
