@@ -8,12 +8,15 @@ MAX_LOG_BYTES=2097152
 LOG=/var/log/kinosave/cleanup.log
 ENV_FILE=/opt/kinosave/kinosave.env
 if [ -z "${TELEGRAM_BOT_TOKEN:-}" ] && [ -f "$ENV_FILE" ]; then set -a; . "$ENV_FILE"; set +a; fi
-mkdir -p /var/log/kinosave /opt/kinosave/downloads /var/tmp/kinosave-bot
+mkdir -p /var/log/kinosave /opt/kinosave/downloads /var/tmp/kinosave-bot /opt/kinosave/tmp
 
 removed_downloads=$(find /opt/kinosave/downloads -type f -mmin +"$KEEP_DOWNLOAD_MIN" -print -delete 2>/dev/null | wc -l)
 find /opt/kinosave/downloads -mindepth 1 -type d -empty -delete 2>/dev/null || true
 
 find /var/tmp/kinosave-bot -mindepth 1 -maxdepth 1 -mmin +"$KEEP_TMP_MIN" -exec rm -rf {} + 2>/dev/null || true
+# yt-dlp (PyInstaller) mengekstrak ke TMPDIR=/opt/kinosave/tmp; hapus sisa ekstraksi lama.
+find /opt/kinosave/tmp -mindepth 1 -maxdepth 1 -mmin +"$KEEP_TMP_MIN" -exec rm -rf {} + 2>/dev/null || true
+find /tmp -mindepth 1 -maxdepth 1 -type d -name '_MEI*' -mmin +"$KEEP_TMP_MIN" -exec rm -rf {} + 2>/dev/null || true
 find /tmp /var/tmp -maxdepth 1 -type f \( -name 'kinosave-*' -o -name 'yt-dlp*' \) -mmin +"$KEEP_TMP_MIN" -delete 2>/dev/null || true
 find /tmp /var/tmp -maxdepth 1 -type d \( -name 'kinosave-*' -o -name 'yt-dlp*' \) -mmin +"$KEEP_TMP_MIN" -exec rm -rf {} + 2>/dev/null || true
 rm -rf /root/.cache/yt-dlp /root/.cache/pip 2>/dev/null || true

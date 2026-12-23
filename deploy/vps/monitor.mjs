@@ -1,6 +1,6 @@
 // KinoSave Monitor - kirim log error + notifikasi service mati/restart ke Telegram
 // Zero dependencies, Node 22+
-import { existsSync, readdirSync, readFileSync, writeFileSync, statSync, statfsSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync, statSync, statfsSync } from 'node:fs'
 import { join } from 'node:path'
 
 const TOKEN = (process.env.TELEGRAM_BOT_TOKEN || '').trim()
@@ -13,7 +13,7 @@ const RUN_DIR = process.env.RUN_DIR || '/run/kinosave'
 // VPS memakai overlay host bersama: statfs/df menampilkan sisa disk host,
 // bukan kuota VPS (15 GB). Jadi batasi pemakaian data KinoSave sendiri.
 const STORAGE_LIMIT_BYTES = Number(process.env.STORAGE_LIMIT_GB || 8) * 1024 * 1024 * 1024
-const HOST_MIN_FREE_BYTES = 256 * 1024 * 1024
+const HOST_MIN_FREE_BYTES = 64 * 1024 * 1024
 const TMP_ROOT = process.env.BOT_TMP_DIR || '/var/tmp/kinosave-bot'
 const DATA_DIRS = ['/opt/kinosave/downloads', TMP_ROOT, LOG_DIR]
 const TAIL_FILES = ['api.log', 'bot.log', 'tunnel.log', 'alerts.log']
@@ -192,8 +192,27 @@ async function checkServices() {
   }
 }
 
+function acquireLock(lockFile, name) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const fd = openSync(lockFile, 'wx')
+      writeFileSync(fd, String(process.pid))
+      closeSync(fd)
+      return true
+    } catch (error) {
+      if (error?.code !== 'EEXIST') return true
+      let pid = 0
+      try { pid = Number(readFileSync(lockFile, 'utf8').trim()) } catch {}
+      if (pid && pid !== process.pid) {
+        try { process.kill(pid, 0); log(`${name} sudah berjalan (pid ${pid}); instance ini keluar`); return false } catch {}
+      }
+      try { rmSync(lockFile, { force: true }) } catch {}
+    }
+  }
+  return false
+}
+
 // ---------- Resource watch ----------
-let lastDiskAlert = 0
 let lastMemAlert = 0
 
 async function checkResources() {
@@ -202,8 +221,8 @@ async function checkResources() {
     const used = DATA_DIRS.reduce((sum, path) => sum + dirBytes(path), 0)
     const st = statfsSync('/opt/kinosave')
     const hostFree = Number(st.bavail) * Number(st.bsize)
-    if ((used >= STORAGE_LIMIT_BYTES || hostFree < HOST_MIN_FREE_BYTES) && now - lastDiskAlert > 6 * 3600 * 1000) {
-      lastDiskAlert = now
+    if ((used >= STORAGE_LIMIT_BYTES || hostFree < HOST_MIN_FREE_BYTES) && !recent('res:disk', 6 * 3600 * 1000)) {
+      mark('res:disk')
       await send(`💾 KinoSave: penyimpanan hampir penuh (data ${mb(used)} MB / batas ${(STORAGE_LIMIT_BYTES / (1024 * 1024 * 1024)).toFixed(1)} GB, ruang host ${mb(hostFree)} MB).`)
     }
   } catch {}
@@ -313,6 +332,8 @@ async function checkCookieHealth() {
 
 // ---------- Main ----------
 async function main() {
+  try { mkdirSync(RUN_DIR, { recursive: true }) } catch {}
+  if (!acquireLock(join(RUN_DIR, 'monitor.lock'), 'monitor')) process.exit(0)
   try {
     const up = Number(readFileSync('/proc/uptime', 'utf8').split(' ')[0])
     log(`monitor mulai; uptime server ${Math.round(up)}s`)

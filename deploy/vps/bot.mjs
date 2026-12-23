@@ -1,7 +1,7 @@
 // KinoSave Telegram Bot - zero dependencies, Node 22+
 // Menu bubble + resolusi/FPS/audio choices + auto-detect platform
 import { randomBytes } from 'node:crypto'
-import { copyFileSync, existsSync, mkdirSync, openAsBlob, readFileSync, readdirSync, rmSync, statSync, statfsSync } from 'node:fs'
+import { closeSync, copyFileSync, existsSync, mkdirSync, openAsBlob, openSync, readFileSync, readdirSync, rmSync, statSync, statfsSync, writeFileSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { join } from 'node:path'
 
@@ -17,7 +17,7 @@ const LOG_DIR = process.env.LOG_DIR || '/var/log/kinosave'
 // VPS memakai overlay host bersama: statfs/df menampilkan sisa disk host,
 // bukan kuota VPS (15 GB). Jadi batasi pemakaian data KinoSave sendiri.
 const STORAGE_LIMIT_BYTES = Number(process.env.STORAGE_LIMIT_GB || 8) * 1024 * 1024 * 1024
-const HOST_MIN_FREE_BYTES = 256 * 1024 * 1024
+const HOST_MIN_FREE_BYTES = 64 * 1024 * 1024
 const DATA_DIRS = ['/opt/kinosave/downloads', TMP_ROOT, LOG_DIR]
 const MAX_DURATION_SEC = Number(process.env.MAX_DURATION || 1800)
 const JOB_TIMEOUT_MS = 15 * 60 * 1000
@@ -27,6 +27,7 @@ const RUN_DIR = process.env.RUN_DIR || '/run/kinosave'
 const BOT_FLAG = process.env.BOT_FLAG || '/opt/kinosave/bot/enabled'
 const LOCAL_API = process.env.LOCAL_API || `http://127.0.0.1:${process.env.PORT || 9001}`
 const LOCAL_API_KEY = (process.env.LOCAL_DOWNLOAD_API_KEY || process.env.MEDIA_PROVIDER_API_KEY || '').trim()
+const LAST_JOB_FILE = join(RUN_DIR, 'bot-last-jobs.json')
 
 const PLATFORMS = [
   { name: 'YouTube', hosts: new Set(['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be']) },
@@ -86,6 +87,47 @@ function extractLink(text) {
 
 const pending = new Map()
 const chatState = new Map()
+
+function loadLastJobs() {
+  try {
+    const data = JSON.parse(readFileSync(LAST_JOB_FILE, 'utf8'))
+    if (data && typeof data === 'object') return data
+  } catch {}
+  return {}
+}
+const lastJobs = loadLastJobs()
+
+function rememberJob(chatId, job) {
+  const now = Date.now()
+  lastJobs[String(chatId)] = { ...job, title: safeTitle(job.title), at: now }
+  for (const [key, item] of Object.entries(lastJobs)) {
+    if (!item || now - Number(item.at || 0) > 7 * 24 * 3600 * 1000) delete lastJobs[key]
+  }
+  try {
+    mkdirSync(RUN_DIR, { recursive: true })
+    writeFileSync(LAST_JOB_FILE, JSON.stringify(lastJobs))
+  } catch {}
+}
+
+function acquireLock(lockFile, name) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const fd = openSync(lockFile, 'wx')
+      writeFileSync(fd, String(process.pid))
+      closeSync(fd)
+      return true
+    } catch (error) {
+      if (error?.code !== 'EEXIST') return true
+      let pid = 0
+      try { pid = Number(readFileSync(lockFile, 'utf8').trim()) } catch {}
+      if (pid && pid !== process.pid) {
+        try { process.kill(pid, 0); log(`${name} sudah berjalan (pid ${pid}); instance ini keluar`); return false } catch {}
+      }
+      try { rmSync(lockFile, { force: true }) } catch {}
+    }
+  }
+  return false
+}
 
 function createToken() { return randomBytes(6).toString('hex') }
 
@@ -220,6 +262,7 @@ async function downloadMedia({ dir, url, kind, quality, platform, fps }) {
 
 function friendlyError(message) {
   if (/DISK_FULL/i.test(message)) return 'Penyimpanan server KinoSave hampir penuh. Coba lagi nanti.'
+  if (/ENOSPC|No space left on device/i.test(message)) return 'Ruang penyimpanan server penuh. Coba lagi nanti.'
   if (/ip address is blocked|blocked from accessing/i.test(message)) return 'Platform memblokir server ini untuk post tersebut. Coba pakai link lain.'
   if (/no video|tidak berisi video/i.test(message)) return 'Post ini tidak berisi video yang bisa diunduh.'
   if (/TIMEOUT/i.test(message)) return 'Download terlalu lama dan dihentikan.'
@@ -237,11 +280,12 @@ function enqueue(task) {
   return queue
 }
 
-async function processJob({ chatId, messageId, url, platform, kind, quality, fps }) {
+async function processJob({ chatId, messageId, url, platform, kind, quality, fps, title }) {
   const edit = (text) => tg('editMessageText', { chat_id: chatId, message_id: messageId, text, disable_web_page_preview: true }).catch(() => {})
   const dir = join(TMP_ROOT, randomBytes(6).toString('hex'))
   try {
     if (storageFull()) throw new Error('DISK_FULL')
+    rememberJob(chatId, { url, platform, kind, quality, fps, title })
     mkdirSync(dir, { recursive: true })
     await edit('⏳ Mengunduh...')
     const startedAt = Date.now()
@@ -269,7 +313,7 @@ async function processJob({ chatId, messageId, url, platform, kind, quality, fps
     log(`selesai ${platform} ${kind}/${quality} ${mb(size)}MB dalam ${Math.round((Date.now() - startedAt) / 1000)}s`)
   } catch (error) {
     log('job error:', error?.stack || error)
-    await edit(`❌ ${friendlyError(String(error?.message || error))}`)
+    await edit(`❌ ${friendlyError(String(error?.message || error))}\n\nKetik /retry untuk coba lagi.`)
   } finally {
     rmSync(dir, { recursive: true, force: true })
   }
@@ -281,6 +325,7 @@ const HELP_TEXT = [
   'Cara pakai:',
   '/menu  - tampilkan menu tombol',
   '/download <link>  - contoh: /download https://youtu.be/xxxx',
+  '/retry  - ulangi unduhan terakhir dengan pilihan yang sama',
   '/status  - cek kesehatan layanan server',
   '/help  - tampilkan bantuan ini',
   '',
@@ -440,6 +485,25 @@ async function handleMessage(message) {
     await tg('sendMessage', { chat_id: chatId, text: buildStatus(), disable_web_page_preview: true })
     return
   }
+  if (text === '/retry' || /^\/retry(@\w+)?$/i.test(text)) {
+    const last = lastJobs[String(chatId)]
+    if (!last?.url) {
+      await tg('sendMessage', { chat_id: chatId, text: 'Belum ada unduhan untuk diulang. Kirim link dulu.' })
+      return
+    }
+    const kind = last.kind === 'audio' ? 'audio' : 'video'
+    const label = kind === 'audio' ? `audio ${last.quality} kbps` : `${last.quality}p ${last.fps || 30}fps`
+    const sent = await tg('sendMessage', {
+      chat_id: chatId,
+      text: `🔁 Mengulang unduhan terakhir: ${safeTitle(last.title)}\n${last.platform} — ${label}`,
+      disable_web_page_preview: true,
+    })
+    enqueue(() => processJob({
+      chatId, messageId: sent.message_id, url: last.url, platform: last.platform,
+      kind, quality: last.quality, fps: last.fps, title: last.title,
+    }))
+    return
+  }
 
   const cmd = parseDownloadCommand(text)
   if (cmd) {
@@ -550,7 +614,7 @@ async function handleCallback(query) {
     item.fps = Number(fps)
     pending.delete(token)
     await tg('editMessageText', { chat_id: chatId, message_id: messageId, text: `🕒 Masuk antrean... (${item.quality}p ${fps}fps)` }).catch(() => {})
-    enqueue(() => processJob({ chatId, messageId, url: item.url, platform: item.platform, kind: 'video', quality: item.quality, fps: item.fps }))
+    enqueue(() => processJob({ chatId, messageId, url: item.url, platform: item.platform, kind: 'video', quality: item.quality, fps: item.fps, title: item.title }))
     return
   }
 
@@ -565,7 +629,7 @@ async function handleCallback(query) {
     }
     pending.delete(token)
     await tg('editMessageText', { chat_id: chatId, message_id: messageId, text: `🕒 Masuk antrean... (audio ${bitrate}kbps)` }).catch(() => {})
-    enqueue(() => processJob({ chatId, messageId, url: item.url, platform: item.platform, kind: 'audio', quality: bitrate, fps: null }))
+    enqueue(() => processJob({ chatId, messageId, url: item.url, platform: item.platform, kind: 'audio', quality: bitrate, fps: null, title: item.title }))
     return
   }
 }
@@ -576,6 +640,8 @@ async function handleUpdate(update) {
 }
 
 async function main() {
+  mkdirSync(RUN_DIR, { recursive: true })
+  if (!acquireLock(join(RUN_DIR, 'bot.lock'), 'bot')) process.exit(0)
   mkdirSync(TMP_ROOT, { recursive: true })
   for (const name of readdirSync(TMP_ROOT)) rmSync(join(TMP_ROOT, name), { recursive: true, force: true })
   const me = await tg('getMe').catch(() => null)

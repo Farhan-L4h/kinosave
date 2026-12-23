@@ -297,7 +297,8 @@ platform hanya setelah 2 kegagalan beruntun (dedupe 12 jam; cookies 24 jam).
   kinosave/yt-dlp di `/tmp` dan `/var/tmp` > 2 jam, cache yt-dlp/pip, potong
   log > 2 MB. Log: `/var/log/kinosave/cleanup.log`. Sumber: `deploy/vps/cleanup.sh`.
 - Aturan: jangan biarkan storage membengkak (kuota 15 GB), jangan ganggu
-  bot shared `@Kinoel_bot`/Hermes, selalu update PRD & README.
+  bot shared `@Kinoel_bot`/Hermes, selalu update PRD & README. Temp yt-dlp
+  wajib di `TMPDIR=/opt/kinosave/tmp` (bukan `/tmp` tmpfs 100 MB).
 
 ### Cookies YouTube (v1.2)
 
@@ -343,6 +344,21 @@ YouTube account cookies are no longer valid` (sesi cookies sudah dirotasi).
 Ekspor ulang cookies dari jendela privat baru (lihat aturan Cookies YouTube)
 agar unduhan YouTube stabil.
 
+### `/tmp` penuh, monitor ganda, dan `/retry` (v1.4.5)
+
+Insiden 2026-12-23 ±08:15 UTC: `api.log` berisi `OSError: [Errno 28] No
+space left on device`, `Failed to extract entry`, dan `Could not create
+temporary directory`. Penyebab: `/tmp` VPS adalah tmpfs 100 MB, sedangkan
+yt-dlp (PyInstaller) mengekstrak ±110 MB per run ke `/tmp`; sisa `_MEI*` dari
+run gagal membuat `/tmp` penuh 112 MB. Perbaikan: `TMPDIR=/opt/kinosave/tmp`
+di `kinosave.env` (overlay kuota VPS), sisa `_MEI*` dihapus, `cleanup.sh`
+membersihkan `/opt/kinosave/tmp` dan `/tmp/_MEI*` > 2 jam. Batas ruang host
+minimum turun ke 64 MB. Bot dan monitor kini memakai lock file agar tidak ada
+dua instance (penyebab alert ganda); alert disk di-dedupe 6 jam di state file.
+Bot punya perintah `/retry` untuk mengulang unduhan terakhir chat itu (URL,
+mode, resolusi, fps/bitrate sama; disimpan di `/run/kinosave/bot-last-jobs.json`
+selama 7 hari). Pesan gagal juga menyarankan `Ketik /retry untuk coba lagi.`
+
 ### Cek penyimpanan anti `DISK_FULL` palsu (v1.4.4)
 
 Insiden 2026-12-23 08:08 UTC: bot menolak job (`Error: DISK_FULL`) padahal
@@ -364,6 +380,8 @@ dari batas 8.0 GB`, dan laporan cleanup menampilkan `Data KinoSave: X / 8 GB`.
 - **Antrean job**: provider maks 2 job bersamaan dan 2 job per IP (kelebihan
   dijawab `429 BUSY`/`RATE_LIMITED`); rate limit default 12 download/10 menit
   per IP; bot Telegram memproses job satu per satu.
+- **Bot `/retry`**: perintah `/retry` mengulang job terakhir chat itu dengan
+  pilihan yang sama (tersimpan 7 hari di `/run/kinosave/bot-last-jobs.json`).
 - **Cookies YouTube**: simpan hanya di `/root/.kinosave/cookies.txt` (chmod
   600, jangan commit). Ekspor ulang dari jendela privat → login → buka
   `https://www.youtube.com/robots.txt` → ekspor cookie `youtube.com` (wajib
@@ -394,7 +412,8 @@ tanpa app desktop. Kontrol service: `kinosave-ctl start|stop|restart|status`.
 - Anti-spam alert: error jaringan polling bot di-retry dengan backoff dan
 diabaikan monitor; alert identik di-dedupe 30 menit.
 - Aturan: jangan biarkan storage membengkak (kuota 15 GB), jangan ganggu
-  bot shared `@Kinoel_bot`/Hermes, selalu update PRD & README.
+  bot shared `@Kinoel_bot`/Hermes, selalu update PRD & README. Temp yt-dlp
+  wajib di `TMPDIR=/opt/kinosave/tmp` (bukan `/tmp` tmpfs 100 MB).
 
 ## Alur bot (bubble)
 

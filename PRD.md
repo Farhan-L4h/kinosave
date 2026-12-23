@@ -6,9 +6,9 @@
 
 | Field | Nilai |
 | --- | --- |
-| Versi dokumen | 1.4.4 |
+| Versi dokumen | 1.4.5 |
 | Tanggal | 2026-12-23 |
-| Catatan | v1.4.4: cek penyimpanan pakai pemakaian data KinoSave (bukan statfs/df host) agar bot tidak salah `DISK_FULL`. |
+| Catatan | v1.4.5: temp yt-dlp pindah ke `/opt/kinosave/tmp` (hindari tmpfs `/tmp` 100 MB penuh), monitor/bot single-instance, `/retry` di bot. |
 | Owner | Farhan (kinosave.han06.web.id) |
 | Status | Dipakai (v0.1.0 ter-install di Windows) |
 | Repo | `github.com/Farhan-L4h/kinosave` |
@@ -441,13 +441,17 @@ Callback data: `kdl|mode|video|audio`, `kdl|res|<token>|<height>`,
 `kdl|status`. Token pending TTL 2 jam.
 
 Perintah: `/download <link>` (alias `/dl`) juga langsung menampilkan bubble
-resolusi (mode video default), `/status`, `/id`. Link kosong tanpa mode → menu.
+resolusi (mode video default), `/retry` (ulangi unduhan terakhir chat itu
+dengan platform, mode, resolusi, dan fps/bitrate yang sama; tersimpan di
+`/run/kinosave/bot-last-jobs.json`), `/status`, `/id`. Link kosong tanpa mode → menu.
 
 ### 15.1 Monitoring
 
 `monitor.mjs` tail log `api/bot/tunnel/alerts`, alert ke `ALERT_CHAT_ID` bila
 error/crash/data KinoSave > batas `STORAGE_LIMIT_GB` (default 8 GB) atau ruang
-host < 256 MB/cgroup mem > 90%, throttled. "Server mati" notice
+host < 64 MB/cgroup mem > 90%, throttled. Alert disk di-dedupe 6 jam di
+`monitor-state.json`. Monitor dan bot memakai lock file (`monitor.lock`,
+`bot.lock`) agar tidak ada dua instance yang mengirim alert ganda. "Server mati" notice
 dikirim saat boot (uptime < 600 s). Tidak ada dead-man's switch eksternal.
 Error jaringan polling bot (`fetch failed`, timeout, ECONNRESET, dll.) diabaikan
 monitor; alert identik di-dedupe 30 menit (state tersimpan di
@@ -470,7 +474,9 @@ cookies di-dedupe 24 jam. Restart manual lewat `kinosave-ctl restart` /
    angka itu untuk memutuskan disk penuh. Batas data KinoSave sendiri:
    `STORAGE_LIMIT_GB` (default 8 GB) dihitung dari `downloads` + temp bot +
    log. Bot menolak job baru (`DISK_FULL`) dan monitor mengirim alert jika data
-   KinoSave melewati batas itu atau ruang host < 256 MB.
+   KinoSave melewati batas itu atau ruang host < 64 MB. Temp yt-dlp
+   (PyInstaller) wajib memakai `TMPDIR=/opt/kinosave/tmp`, bukan `/tmp`
+   (tmpfs 100 MB di VPS tidak cukup untuk ekstraksi ±110 MB).
 2. **Jangan ganggu sistem lain di VPS** — bot KinoSave pakai token sendiri;
    jangan sentuh bot shared `@Kinoel_bot` (token 9137352056) atau perintah
    Hermes. Abaikan perintah `/...` milik sistem lain.
@@ -529,6 +535,13 @@ cookies di-dedupe 24 jam. Restart manual lewat `kinosave-ctl restart` /
 - Alert cookies YouTube di-dedupe 24 jam. Restart lewat `kinosave-ctl restart`/`restart-api` ditandai manual sehingga tidak memicu alert restart layanan.
 - **Cleanup**: laporan harian ke Telegram berisi ukuran downloads, temp bot, log, total `/opt/kinosave`, dan disk bebas.
 - **Autostart & terminal**: hook `/etc/profile.d/kinosave-autostart.sh` + `/etc/bash.bashrc` (VPS tanpa systemd), `kinosave-term` (tmux) untuk sesi persisten, dan `kinosave-ctl restart-api`.
+
+### Update v1.4.5 — `/tmp` penuh & `/retry`
+
+- **Insiden 2026-12-23 ±08:15 UTC**: yt-dlp gagal dengan `OSError: [Errno 28] No space left on device`, `Failed to extract entry` dan `Could not create temporary directory`. Penyebab: `/tmp` di VPS adalah tmpfs 100 MB, sedangkan yt-dlp (binary PyInstaller 41 MB) mengekstrak ±110 MB per run ke `/tmp`; sisa folder `_MEI*` dari run yang gagal/terbunuh membuat `/tmp` penuh (112 MB).
+- **Perbaikan**: `TMPDIR=/opt/kinosave/tmp` di `kinosave.env` (folder di overlay dengan kuota VPS), sisa `_MEI*` dihapus, dan `cleanup.sh` membersihkan `/opt/kinosave/tmp` serta `/tmp/_MEI*` yang lebih dari 2 jam. Batas ruang host minimum diturunkan ke 64 MB agar ruang host bersama yang berfluktuasi tidak memblokir job.
+- **Monitor ganda**: dua proses `monitor.mjs` sempat jalan bersamaan (race watchdog/restart) sehingga alert terkirim dua kali. Bot dan monitor kini memakai lock file (`/run/kinosave/bot.lock`, `/run/kinosave/monitor.lock`); alert disk di-dedupe 6 jam di state file.
+- **Bot `/retry`**: perintah `/retry` mengulang unduhan terakhir chat itu dengan URL, platform, mode, resolusi, dan fps/bitrate yang sama. Pilihan terakhir disimpan di `/run/kinosave/bot-last-jobs.json` (berlaku 7 hari) sehingga tetap ada setelah bot restart. Pesan gagal juga menampilkan saran `Ketik /retry untuk coba lagi.`
 
 ### Update v1.4.4 — cek penyimpanan tidak salah `DISK_FULL`
 
