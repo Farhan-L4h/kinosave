@@ -347,6 +347,19 @@ YouTube account cookies are no longer valid` (sesi cookies sudah dirotasi).
 Ekspor ulang cookies dari jendela privat baru (lihat aturan Cookies YouTube)
 agar unduhan YouTube stabil.
 
+### YouTube tanpa cookies — PO Token (v1.5.0)
+
+Bot-check YouTube diatasi tanpa ganti cookies: `bgutil-ytdlp-pot-provider` v2.0.2
+terpasang di `/opt/kinosave/bgutil` (plugin di
+`/root/.config/yt-dlp/plugins/bgutil-ytdlp-pot-provider`, layanan `pot` di
+`kinosave-ctl`, 127.0.0.1:4416). Provider tidak memberi `--cookies` untuk
+YouTube (kecuali `YOUTUBE_COOKIES_FILE` diisi); yt-dlp memakai
+`--js-runtimes node --extractor-args "youtube:player_client=visionos,web_safari,tv,web_embedded;fetch_pot=always"`.
+Jika tetap bot-check/403, provider retry 3 kali (jeda 2 s) dengan PO token baru
+dan urutan client lain. Uji: unduhan 1080p `dQw4w9WgXcQ` tanpa cookies sukses
+(h264/aac 1920x1080 25fps, 84 MB). Catatan: IP VPS Altare masih sering kena
+bot-check YouTube (pembatasan IP); WARP sudah dicoba tetapi UDP diblokir di VPS.
+
 ### Keyboard menu cepat bot (v1.4.9)
 
 `/start`, `/menu`, `/help` mengirim keyboard menu cepat persisten di bawah kolom

@@ -36,6 +36,7 @@ svc_regex() {
     bot) echo "^(/[^ ]*/)?node $APP_DIR/bot/bot\\.mjs$" ;;
     monitor) echo "^(/[^ ]*/)?node $APP_DIR/bot/monitor\\.mjs$" ;;
     tunnel) echo "^(/[^ ]*/)?cloudflared tunnel --config /root/\\.cloudflared/config\\.yml run$" ;;
+    pot) echo "^(/[^ ]*/)?node $APP_DIR/bgutil/server/build/main\\.js$" ;;
     *) echo "" ;;
   esac
 }
@@ -94,6 +95,7 @@ ensure_one() {
 }
 
 ensure_all() {
+  ensure_one pot node "$APP_DIR/bgutil/server/build/main.js"
   ensure_one api node "$APP_DIR/deploy/ytdlp/server.mjs"
   if [ -f "$BOT_FLAG" ]; then
     ensure_one bot node "$APP_DIR/bot/bot.mjs"
@@ -258,6 +260,7 @@ stop_all() {
   stop_one monitor
   stop_one bot
   stop_one api
+  stop_one pot
 }
 
 status_all() {
@@ -267,7 +270,7 @@ status_all() {
     [ -n "$pid" ] || pid=$(pgrep -f "$WD_RE" | head -1)
     echo "watchdog: RUN (pid ${pid:-?})"
   else echo "watchdog: STOP"; fi
-  for name in api bot monitor tunnel; do
+  for name in pot api bot monitor tunnel; do
     if pid=$(service_pid "$name"); then echo "$name: RUN (pid $pid)"; else echo "$name: STOP"; fi
   done
   if [ ! -f "$BOT_FLAG" ]; then echo "bot: NONAKTIF (file $BOT_FLAG belum ada)"; fi

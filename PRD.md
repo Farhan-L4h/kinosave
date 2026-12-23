@@ -6,9 +6,9 @@
 
 | Field | Nilai |
 | --- | --- |
-| Versi dokumen | 1.4.9 |
+| Versi dokumen | 1.5.0 |
 | Tanggal | 2026-12-23 |
-| Catatan | v1.4.9: keyboard menu cepat persisten di bot (Download Video/Audio, Status Server, Ulangi Terakhir). |
+| Catatan | v1.5.0: YouTube tanpa cookies — PO Token provider (bgutil) + client visionos/web_safari (HLS) + retry otomatis. |
 | Owner | Farhan (kinosave.han06.web.id) |
 | Status | Dipakai (v0.1.0 ter-install di Windows) |
 | Repo | `github.com/Farhan-L4h/kinosave` |
@@ -519,7 +519,7 @@ cookies di-dedupe 24 jam. Restart manual lewat `kinosave-ctl restart` /
     kelebihan dijawab `429 BUSY`/`RATE_LIMITED`, tidak diantrekan tanpa batas.
     Rate limit default 12 download/10 menit per IP (metadata 40/10 menit). Bot
     Telegram memproses job antrean satu per satu secara berurutan (`enqueue`).
-13. **Cookies YouTube** — simpan hanya di VPS (`/root/.kinosave/cookies.txt`,
+13. **Cookies YouTube** — (v1.5.0) provider tidak lagi memakai cookies untuk YouTube; bot-check diatasi dengan PO Token provider (`/opt/kinosave/bgutil`, layanan `pot` di `kinosave-ctl`) dan client `visionos`/`web_safari`. `YOUTUBE_COOKIES_FILE` opsional; cookies tetap dipakai untuk Instagram/TikTok. Aturan lama tetap berlaku bila cookies dipakai: simpan hanya di VPS (`/root/.kinosave/cookies.txt`,
     chmod 600, jangan pernah masuk Git). Ekspor ulang lewat jendela
     privat/incognito satu tab → login YouTube → buka
     `https://www.youtube.com/robots.txt` → ekspor cookie `youtube.com` (wajib
@@ -546,6 +546,15 @@ cookies di-dedupe 24 jam. Restart manual lewat `kinosave-ctl restart` /
 - Alert cookies YouTube di-dedupe 24 jam. Restart lewat `kinosave-ctl restart`/`restart-api` ditandai manual sehingga tidak memicu alert restart layanan.
 - **Cleanup**: laporan harian ke Telegram berisi ukuran downloads, temp bot, log, total `/opt/kinosave`, dan disk bebas.
 - **Autostart & terminal**: hook `/etc/profile.d/kinosave-autostart.sh` + `/etc/bash.bashrc` (VPS tanpa systemd), `kinosave-term` (tmux) untuk sesi persisten, dan `kinosave-ctl restart-api`.
+
+### Update v1.5.0 — YouTube tanpa ganti cookies (PO Token)
+
+- **Masalah**: cookies YouTube di VPS terus dilaporkan `no longer valid` (dirotasi YouTube) sehingga bot-check muncul lagi. User minta solusi tanpa ganti-ganti cookies.
+- **PO Token provider**: `bgutil-ytdlp-pot-provider` v2.0.2 dipasang di `/opt/kinosave/bgutil` (Node 22, build `server/build/main.js`) dan plugin-nya di `/root/.config/yt-dlp/plugins/bgutil-ytdlp-pot-provider`. Layanan baru `pot` (port lokal 127.0.0.1:4416) dijalankan watchdog `kinosave-ctl`; harus RUN agar token bisa dibuat.
+- **Provider**: untuk YouTube, `--cookies` tidak lagi dipakai (kecuali env `YOUTUBE_COOKIES_FILE` diisi) — cookies tetap untuk Instagram/TikTok. yt-dlp dipanggil dengan `--js-runtimes node --extractor-args "youtube:player_client=visionos,web_safari,tv,web_embedded;fetch_pot=always"`. Client `visionos`/`web_safari` memberi format HLS/HTTPS langsung (sampai 1080p) dengan PO token; `tv` cadangan.
+- **Retry bot-check**: bila YouTube tetap membalas `Sign in to confirm you're not a bot`/403, provider mengulang otomatis (3 percobaan tambahan, jeda 2 s) dengan PO token baru dan urutan client berbeda (`visionos`, `web_safari`, `tv`, `mweb`, `web`). Pesan akhir tetap `BOT_CHECK`.
+- **Uji**: tanpa cookies, unduhan `dQw4w9WgXcQ` 1080p sukses (h264/aac 1920x1080 25fps, 84 MB) dan `/api/info` lolos untuk sebagian video. Namun IP VPS Altare masih sering kena bot-check YouTube (video uji `Ws_R9j2wfig`, `kJQP7kiw5Fk` gagal walau sudah retry) — ini pembatasan IP, bukan cookies. Proxy WARP (`warp-plus` 1.2.6) sudah dicoba tetapi koneksi UDP diblokir di VPS. Jika tetap gagal, perlu egress IP lain (proxy) atau tunggu blokir IP mereda.
+- **Storage**: `/opt/kinosave/bgutil` setelah `npm prune --omit=dev` ±97 MB; total `/opt/kinosave` ±207 MB (masih jauh di bawah kuota 15 GB).
 
 ### Update v1.4.9 — keyboard menu cepat di bot
 

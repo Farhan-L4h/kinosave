@@ -16,6 +16,9 @@ const apiKeyHashes = new Set((process.env.LOCAL_DOWNLOAD_API_KEY_HASHES || '')
   .filter(Boolean))
 const logFile = process.env.LOG_FILE?.trim()
 const cookiesFile = process.env.COOKIES_FILE?.trim() || '/root/.kinosave/cookies.txt'
+// YouTube memakai PO token (plugin bgutil), bukan cookies, agar tidak perlu ganti cookies.
+// Cookies YouTube hanya dipakai jika YOUTUBE_COOKIES_FILE diisi eksplisit.
+const youtubeCookiesFile = process.env.YOUTUBE_COOKIES_FILE?.trim() || null
 const maxConcurrent = Number(process.env.MAX_CONCURRENT || 2)
 const maxPerIp = Number(process.env.MAX_ACTIVE_PER_IP || 2)
 const maxDurationSec = Number(process.env.MAX_DURATION || 1800)
@@ -124,6 +127,9 @@ function platformOf(value) {
 }
 
 function cookieFileFor(platform) {
+  if (platform === 'youtube') {
+    return youtubeCookiesFile && existsSync(youtubeCookiesFile) ? youtubeCookiesFile : null
+  }
   const specific = platform === 'instagram'
     ? process.env.INSTAGRAM_COOKIES_FILE?.trim()
     : platform === 'tiktok'
@@ -132,6 +138,17 @@ function cookieFileFor(platform) {
   const chosen = specific || cookiesFile
   return chosen && existsSync(chosen) ? chosen : null
 }
+
+// Client web_safari memberi format HLS (m3u8) sampai 1080p dengan PO token;
+// tv dipakai sebagai cadangan. fetch_pot=always memaksa token diambil dari provider.
+const youtubeClientSets = [
+  'visionos,web_safari,tv,web_embedded',
+  'web_safari,visionos,tv,mweb,web_embedded',
+  'tv,visionos,web_safari,web_embedded',
+  'web,mweb,web_safari,visionos,tv',
+]
+const youtubeExtractorArgs = (clients, { duplicate = false } = {}) =>
+  `youtube:player_client=${clients};fetch_pot=always${duplicate ? ';formats=duplicate' : ''}`
 
 const SPACE_ERROR_RE = /no space left on device|enospc|errno 28|could not create temporary directory|failed to extract/i
 
@@ -273,14 +290,31 @@ async function runYtDlp(args, { platform = '', onStdout } = {}) {
       if (SPACE_ERROR_RE.test(message)) throw error
       if (platform !== 'youtube') throw error
       const isBotCheck = /sign in to confirm|not a bot|confirm you.re not a bot/i.test(message)
-      if (isBotCheck && !cookieFile) {
-        throw new Error('YouTube meminta verifikasi bot. Tambahkan cookies ke ' + cookiesFile + ' lalu coba lagi.')
-      }
       if (isBotCheck || message.includes('403')) {
-        logLine('yt-dlp YouTube ditolak; mencoba ulang dengan player client mweb,web_embedded,tv_simply,android_vr.')
+        // Gagal bot-check bisa acak per permintaan; coba ulang dengan PO token
+        // baru dan urutan player client lain (tanpa mengganti cookies).
         const url = fullArgs[fullArgs.length - 1]
-        const retryArgs = [...fullArgs.slice(0, -1), '--extractor-args', 'youtube:player_client=mweb,web_embedded,tv_simply,android_vr', url]
-        return await runCommand('yt-dlp', retryArgs, { onStdout })
+        const baseArgs = []
+        for (let i = 0; i < fullArgs.length - 1; i += 1) {
+          if (fullArgs[i] === '--extractor-args') { i += 1; continue }
+          baseArgs.push(fullArgs[i])
+        }
+        let lastError = error
+        for (let attempt = 0; attempt < youtubeClientSets.length; attempt += 1) {
+          const clients = youtubeClientSets[attempt]
+          const note = attempt === 0 ? 'mencoba ulang' : `percobaan ulang ${attempt + 1}`
+          logLine(`yt-dlp YouTube ditolak; ${note} dengan player client ${clients} + PO token baru.`)
+          if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 2000))
+          try {
+            const retryArgs = [...baseArgs, '--extractor-args', youtubeExtractorArgs(clients, { duplicate: true }), url]
+            return await runCommand('yt-dlp', retryArgs, { onStdout })
+          } catch (retryError) {
+            lastError = retryError
+            const retryMessage = retryError instanceof Error ? retryError.message : ''
+            if (!/sign in to confirm|not a bot|confirm you.re not a bot|403/i.test(retryMessage)) throw retryError
+          }
+        }
+        throw lastError
       }
       throw error
     }
@@ -327,7 +361,10 @@ async function runDownload({ url, platform, quality, fps, format, outputTemplate
     '--progress-template', 'download:%(progress._percent_str)s',
     '--print', 'after_move:%(title)s',
   ]
-  if (platform === 'youtube') args.push('--match-filter', `duration <= ${maxDurationSec}`)
+  if (platform === 'youtube') {
+    args.push('--match-filter', `duration <= ${maxDurationSec}`)
+    args.push('--extractor-args', youtubeExtractorArgs(youtubeClientSets[0]))
+  }
   if (format === 'audio') {
     args.push('--extract-audio', '--audio-format', 'mp3', '--audio-quality', '128K')
   } else {
@@ -489,7 +526,10 @@ const server = createServer(async (request, response) => {
       const url = typeof body.url === 'string' ? body.url.trim() : ''
       const platform = platformOf(url)
       if (!platform) return sendError(response, 400, 'UNSUPPORTED_URL', 'URL HTTPS YouTube, TikTok, atau Instagram yang valid wajib diisi.')
-      const raw = await runYtDlp(['--js-runtimes', 'node', '--dump-single-json', '--skip-download', '--no-playlist', url], { platform })
+      const infoArgs = ['--js-runtimes', 'node', '--dump-single-json', '--skip-download', '--no-playlist']
+      if (platform === 'youtube') infoArgs.push('--extractor-args', youtubeExtractorArgs(youtubeClientSets[0]))
+      infoArgs.push(url)
+      const raw = await runYtDlp(infoArgs, { platform })
       const info = JSON.parse(raw)
       const formats = Array.isArray(info.formats) ? info.formats : []
       const qualityList = [...qualities].map(Number).sort((a, b) => a - b)
