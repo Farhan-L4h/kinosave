@@ -6,9 +6,9 @@
 
 | Field | Nilai |
 | --- | --- |
-| Versi dokumen | 1.4.2 |
-| Tanggal | 2026-12-22 |
-| Catatan | v1.4.2: remux HD tanpa transcode (H.264/AAC + fps cocok), fallback transcode, aturan proyek transcode/antrean/cookies. |
+| Versi dokumen | 1.4.3 |
+| Tanggal | 2026-12-23 |
+| Catatan | v1.4.3: bot pakai salinan sementara cookies (file utama tidak rusak), retry jaringan Telegram, filter alert monitor bot-check/fetch failed. |
 | Owner | Farhan (kinosave.han06.web.id) |
 | Status | Dipakai (v0.1.0 ter-install di Windows) |
 | Repo | `github.com/Farhan-L4h/kinosave` |
@@ -376,6 +376,13 @@ ada.
   transcode lama (`libx264 -preset veryfast -crf 23`, AAC 128k, `-r fps`).
   Hasil uji VPS: unduhan 1080p 25fps (3:33) selesai 35 dtk total (sebelumnya
   ±10 menit) dan output tetap h264/aac 1920x1080 25fps.
+- Sejak v1.4.3: bot Telegram juga menyalin cookies ke file sementara di folder
+  job per percobaan yt-dlp lalu menghapusnya. Sebelumnya bot memberi
+  `--cookies /root/.kinosave/cookies.txt` langsung sehingga yt-dlp menulis
+  ulang file utama dan menghapus cookie login (`SID`, `__Secure-1PSID`,
+  `LOGIN_INFO`); akibatnya `/api/info` dan unduhan YouTube kena bot-check.
+  Setelah restore cookies lengkap + perbaikan ini, `/api/info` video
+  `ErKahzSC-ck` kembali normal (resolusi 360-2160, fps 30/60).
 - Format selector diperluas dengan fallback `.../best[height<=...]/best` agar
   TikTok/IG yang tidak punya format terpisah tetap bisa diunduh.
 - Monitor: `polling error: fetch failed` adalah error jaringan sementara; bot
@@ -491,8 +498,9 @@ cookies di-dedupe 24 jam. Restart manual lewat `kinosave-ctl restart` /
     privat/incognito satu tab → login YouTube → buka
     `https://www.youtube.com/robots.txt` → ekspor cookie `youtube.com` (wajib
     ada `SID`, `__Secure-1PSID`, `LOGIN_INFO`) → tutup jendela privat dan jangan
-    buka lagi. Provider memakai salinan sementara per request dan
-    menghapusnya; file utama tidak boleh berubah/terpotong. Jika yt-dlp
+    buka lagi. Provider dan bot wajib memakai salinan sementara per
+    request/job dan menghapusnya; jangan pernah memberi file utama ke yt-dlp.
+    File utama tidak boleh berubah/terpotong. Jika yt-dlp
     melaporkan cookies "rotated/no longer valid", minta ekspor baru; jangan
     pakai file cookies besar berisi domain campur.
 
@@ -512,3 +520,9 @@ cookies di-dedupe 24 jam. Restart manual lewat `kinosave-ctl restart` /
 - Alert cookies YouTube di-dedupe 24 jam. Restart lewat `kinosave-ctl restart`/`restart-api` ditandai manual sehingga tidak memicu alert restart layanan.
 - **Cleanup**: laporan harian ke Telegram berisi ukuran downloads, temp bot, log, total `/opt/kinosave`, dan disk bebas.
 - **Autostart & terminal**: hook `/etc/profile.d/kinosave-autostart.sh` + `/etc/bash.bashrc` (VPS tanpa systemd), `kinosave-term` (tmux) untuk sesi persisten, dan `kinosave-ctl restart-api`.
+
+### Update v1.4.3 — cookies bot aman & alert lebih tenang
+
+- **Bot tidak lagi merusak cookies**: `bot.mjs` menyalin `COOKIES_FILE` ke file sementara per percobaan yt-dlp (di folder job) dan menghapusnya; file utama `/root/.kinosave/cookies.txt` tidak berubah. Penyebab insiden 2026-12-23: file cookies di VPS tinggal 17 cookie (tanpa `SID`, `__Secure-1PSID`, `LOGIN_INFO`) sehingga YouTube bot-check; setelah restore cookies lengkap (24 cookie), `/api/info` video `ErKahzSC-ck` kembali normal.
+- **Retry jaringan Telegram**: `tg()` di bot mengulang hingga 3 kali (jeda 1 s, 2 s) untuk error jaringan sementara pada panggilan JSON (`fetch failed`, timeout, ECONNRESET, dll.); upload file (FormData) tidak diulang.
+- **Filter monitor**: baris `info gagal: ...` (bot-check/error jaringan) dan `update error: ... fetch failed` di `bot.log` diabaikan monitor; alert layanan tetap berjalan.

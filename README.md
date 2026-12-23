@@ -309,9 +309,11 @@ Jika provider mendapat error "Sign in to confirm you're not a bot":
 3. Set env `COOKIES_FILE=/root/.kinosave/cookies.txt` (opsional, default sudah benar).
 4. Restart provider: `kinosave-ctl restart`.
 
-Catatan: provider menyalin file cookies ke file sementara untuk tiap request ke
-yt-dlp. Jadi yt-dlp tidak menimpa atau memotong `/root/.kinosave/cookies.txt`
-(misalnya menghapus `SID`) dan beberapa unduhan bisa berjalan bersamaan.
+Catatan: provider dan bot menyalin file cookies ke file sementara untuk tiap
+request/job ke yt-dlp. Jadi yt-dlp tidak menimpa atau memotong
+`/root/.kinosave/cookies.txt` (misalnya menghapus `SID`/`__Secure-1PSID`/
+`LOGIN_INFO`), beberapa unduhan bisa berjalan bersamaan, dan file utama tidak
+boleh diberikan langsung ke yt-dlp (sejak v1.4.3 bot ikut menyalin).
 
 ### Unduhan HD tanpa transcode ulang (v1.4.2)
 
@@ -324,7 +326,21 @@ atau fps berbeda, provider tetap men-transcode dengan setelan lama (`libx264
 veryfast`, CRF 23, AAC 128k). Uji di VPS: video 1080p 25fps 3:33 selesai 35 dtk
 (sebelumnya ~10 menit).
 
-### Aturan proyek (v1.4.2)
+### Bot aman cookies & filter alert (v1.4.3)
+
+Insiden 2026-12-23: bot gagal `info` untuk `https://youtu.be/ErKahzSC-ck` dengan
+"YouTube meminta verifikasi bot", lalu muncul alert monitor berisi `info gagal`
+dan `update error: TypeError: fetch failed`. Penyebab: `bot.mjs` memberi
+`--cookies /root/.kinosave/cookies.txt` langsung ke yt-dlp, sehingga yt-dlp
+menulis ulang file utama dan cookie login (`SID`, `__Secure-1PSID`,
+`LOGIN_INFO`) hilang. Perbaikan: bot menyalin cookies ke file sementara di folder
+job per percobaan lalu menghapusnya; cookies lengkap di VPS dipulihkan; `tg()`
+retry jaringan sementara (3 kali, jeda 1 s/2 s) untuk panggilan JSON; monitor
+mengabaikan `info gagal` (bot-check/error jaringan) dan `update error ... fetch
+failed`. Hasil uji: `/api/info` `ErKahzSC-ck` kembali normal (360-2160p, 30/60
+fps).
+
+### Aturan proyek (v1.4.3)
 
 - **Transcode HD**: utamakan H.264/AAC pada resolusi/fps yang diminta; jika
   sumber H.264 + AAC dan fps sama → remux (`-c copy -movflags +faststart`);
@@ -337,6 +353,8 @@ veryfast`, CRF 23, AAC 128k). Uji di VPS: video 1080p 25fps 3:33 selesai 35 dtk
   600, jangan commit). Ekspor ulang dari jendela privat → login → buka
   `https://www.youtube.com/robots.txt` → ekspor cookie `youtube.com` (wajib
   `SID`, `__Secure-1PSID`, `LOGIN_INFO`) → tutup jendela dan jangan dibuka lagi.
+  Provider dan bot wajib memakai salinan sementara cookies; jangan pernah
+  memberi file utama ke yt-dlp.
 
 ### Deploy ulang provider
 

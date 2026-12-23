@@ -1,7 +1,7 @@
 // KinoSave Telegram Bot - zero dependencies, Node 22+
 // Menu bubble + resolusi/FPS/audio choices + auto-detect platform
 import { randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, openAsBlob, readFileSync, readdirSync, rmSync, statSync, statfsSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, openAsBlob, readFileSync, readdirSync, rmSync, statSync, statfsSync } from 'node:fs'
 import { spawn } from 'node:child_process'
 import { join } from 'node:path'
 
@@ -40,15 +40,28 @@ function mb(bytes) { return (bytes / (1024 * 1024)).toFixed(1) }
 
 async function tg(method, payload, timeoutMs = 30000) {
   const isForm = payload instanceof FormData
-  const response = await fetch(`${API}/${method}`, {
-    method: 'POST',
-    headers: isForm ? undefined : { 'Content-Type': 'application/json' },
-    body: isForm ? payload : JSON.stringify(payload),
-    signal: AbortSignal.timeout(timeoutMs),
-  })
-  const data = await response.json().catch(() => ({}))
-  if (!data.ok) throw new Error(`Telegram ${method}: ${data.description || response.status}`)
-  return data.result
+  const attempts = isForm ? 1 : 3
+  let lastError
+  for (let attempt = 1; attempt <= attempts; attempt++) {
+    try {
+      const response = await fetch(`${API}/${method}`, {
+        method: 'POST',
+        headers: isForm ? undefined : { 'Content-Type': 'application/json' },
+        body: isForm ? payload : JSON.stringify(payload),
+        signal: AbortSignal.timeout(timeoutMs),
+      })
+      const data = await response.json().catch(() => ({}))
+      if (!data.ok) throw new Error(`Telegram ${method}: ${data.description || response.status}`)
+      return data.result
+    } catch (error) {
+      lastError = error
+      const detail = `${error?.name || ''} ${error?.message || error} ${error?.cause?.code || ''}`
+      const transient = /fetch failed|ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN|EPIPE|socket|network|timeout|abort|other side closed|UND_ERR/i.test(detail)
+      if (attempt >= attempts || !transient) throw error
+      await sleep(1000 * attempt)
+    }
+  }
+  throw lastError
 }
 
 function detectPlatform(rawUrl) {
@@ -142,8 +155,19 @@ async function downloadMedia({ dir, url, kind, quality, platform, fps }) {
   const formatArgs = buildFormatArgs(kind, quality, fps)
   const commonArgs = [...common]
   if (platform === 'YouTube') commonArgs.push('--match-filter', `duration <= ${MAX_DURATION_SEC}`)
-  if (COOKIES_FILE && existsSync(COOKIES_FILE)) commonArgs.push('--cookies', COOKIES_FILE)
-  const runOnce = (extra = []) => run(YTDLP_BIN, [...commonArgs, ...formatArgs, ...extra, url], JOB_TIMEOUT_MS)
+  // yt-dlp menulis ulang file --cookies saat selesai; pakai salinan sementara
+  // per percobaan agar cookies utama tidak terpotong (mis. SID/LOGIN_INFO hilang).
+  const runOnce = async (extra = []) => {
+    const args = [...commonArgs, ...formatArgs, ...extra, url]
+    if (!COOKIES_FILE || !existsSync(COOKIES_FILE)) return run(YTDLP_BIN, args, JOB_TIMEOUT_MS)
+    const tempCookies = join(dir, `cookies-${randomBytes(4).toString('hex')}.txt`)
+    copyFileSync(COOKIES_FILE, tempCookies)
+    try {
+      return await run(YTDLP_BIN, [...args, '--cookies', tempCookies], JOB_TIMEOUT_MS)
+    } finally {
+      rmSync(tempCookies, { force: true })
+    }
+  }
   let result
   try {
     result = await runOnce()
