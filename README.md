@@ -347,6 +347,25 @@ YouTube account cookies are no longer valid` (sesi cookies sudah dirotasi).
 Ekspor ulang cookies dari jendela privat baru (lihat aturan Cookies YouTube)
 agar unduhan YouTube stabil.
 
+### Egress stabil / proksi ISP-residensial (v1.6.0)
+
+Proksi publik gratis tetap tidak stabil. Dukungan egress tetap sudah dipasang:
+
+- `YOUTUBE_STABLE_PROXY` (URL proxy tunggal, boleh `http://user:pass@host:port`)
+  atau file `YOUTUBE_STABLE_PROXY_FILE` (default
+  `/opt/kinosave/youtube-stable-proxy.txt`, satu per baris, `chmod 600`).
+- `server.mjs` dan `bot.mjs` mencoba proksi stabil lebih dulu, lalu proksi
+  publik sebagai cadangan, lalu koneksi langsung. Proksi yang berhasil dipindah
+  ke depan.
+- `youtube-proxy-refresh.sh` melewati refresh proksi publik saat proksi stabil
+  terpasang.
+- Kredensial disamarkan di log (`user:pass@` → `***@`); `/status` hanya
+  menampilkan host proksi stabil.
+- Cara pasang: beli proxy ISP/residensial statis (mis. IPRoyal), lalu isi env
+  `YOUTUBE_STABLE_PROXY` di `/opt/kinosave/kinosave.env` atau tulis URL ke
+  `/opt/kinosave/youtube-stable-proxy.txt`, lalu `kinosave-ctl restart`. Cek
+  `/status` menampilkan `🔒 Proksi stabil: terpasang (host:port)`.
+
 ### Fallback berlapis, cleanup, status proksi, info ukuran, tes (v1.5.3)
 
 - **Fallback YouTube berlapis di bot**: setiap proksi dicoba dengan dua set

@@ -25,6 +25,19 @@ trap cleanup EXIT
 
 log "mulai refresh proksi YouTube"
 
+# Bila egress stabil sudah terpasang (env YOUTUBE_STABLE_PROXY atau file
+# youtube-stable-proxy.txt berisi proksi valid), refresh proksi publik
+# dilewati: bot/provider memakai proksi stabil lebih dulu.
+STABLE="${YOUTUBE_STABLE_PROXY:-}"
+STABLE_FILE="${YOUTUBE_STABLE_PROXY_FILE:-/opt/kinosave/youtube-stable-proxy.txt}"
+if [ -z "$STABLE" ] && [ -f "$STABLE_FILE" ]; then
+  STABLE=$(grep -E '^(https?|socks5h?)://[^[:space:]]+$' "$STABLE_FILE" 2>/dev/null | grep -v '^#' | head -n 1 || true)
+fi
+if [ -n "$STABLE" ]; then
+  log "proksi stabil terpasang; refresh proksi publik dilewati"
+  exit 0
+fi
+
 # Proksi yang sudah terbukti diprioritaskan untuk divalidasi ulang.
 : > "$WORK/prior.txt"
 if [ -f "$OUT" ]; then

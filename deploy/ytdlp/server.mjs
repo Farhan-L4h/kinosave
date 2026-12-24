@@ -23,6 +23,10 @@ const youtubeCookiesFile = process.env.YOUTUBE_COOKIES_FILE?.trim() || null
 // publik yang sudah divalidasi (daftar diperbarui oleh youtube-proxy-refresh.sh).
 const youtubeProxyFile = process.env.YOUTUBE_PROXY_FILE?.trim() || '/opt/kinosave/youtube-proxies.txt'
 const youtubeProxySingle = process.env.YOUTUBE_PROXY?.trim() || ''
+// Egress stabil (proxy ISP/residensial berbayar): selalu dicoba lebih dulu dan
+// tidak pernah ditimpa refresh proksi publik. Kredensial disamarkan di log.
+const youtubeStableProxy = process.env.YOUTUBE_STABLE_PROXY?.trim() || ''
+const youtubeStableProxyFile = process.env.YOUTUBE_STABLE_PROXY_FILE?.trim() || '/opt/kinosave/youtube-stable-proxy.txt'
 const maxConcurrent = Number(process.env.MAX_CONCURRENT || 2)
 const maxPerIp = Number(process.env.MAX_ACTIVE_PER_IP || 2)
 const maxDurationSec = Number(process.env.MAX_DURATION || 1800)
@@ -68,10 +72,15 @@ function keyHash(value) {
   return createHash('sha256').update(value).digest('hex')
 }
 
+function maskProxy(value) {
+  return String(value || '').replace(/([a-z0-9]+:\/\/)[^\s/@]+@/gi, '$1***@')
+}
+
 function logLine(message, isError = false) {
-  const line = `${new Date().toISOString()} ${message}`
-  if (isError) console.error(message)
-  else console.log(message)
+  const safe = maskProxy(message)
+  const line = `${new Date().toISOString()} ${safe}`
+  if (isError) console.error(safe)
+  else console.log(safe)
   if (!logFile) return
   try {
     if (existsSync(logFile) && statSync(logFile).size > 1_000_000) unlinkSync(logFile)
@@ -159,8 +168,32 @@ const YOUTUBE_PROXY_MAX_ATTEMPTS = 4
 const YOUTUBE_PROXY_COOLDOWN_MS = 5 * 60 * 1000
 let youtubeProxyList = []
 let youtubeProxyMtime = -1
+let youtubeStableList = []
+let youtubeStableMtime = -1
 let youtubeProxyCursor = 0
 const youtubeProxyCooldown = new Map()
+
+function loadStableYoutubeProxies() {
+  try {
+    const mtime = statSync(youtubeStableProxyFile).mtimeMs
+    if (mtime !== youtubeStableMtime) {
+      youtubeStableMtime = mtime
+      const seen = new Set()
+      const list = []
+      for (const line of readFileSync(youtubeStableProxyFile, 'utf8').split(/\r?\n/)) {
+        const value = line.trim()
+        if (!value || value.startsWith('#') || !YOUTUBE_PROXY_RE.test(value) || seen.has(value)) continue
+        seen.add(value)
+        list.push(value)
+      }
+      youtubeStableList = list
+    }
+  } catch {}
+  const list = []
+  if (youtubeStableProxy && YOUTUBE_PROXY_RE.test(youtubeStableProxy)) list.push(youtubeStableProxy)
+  for (const value of youtubeStableList) if (!list.includes(value)) list.push(value)
+  return list
+}
 
 function loadYoutubeProxies() {
   try {
@@ -178,8 +211,8 @@ function loadYoutubeProxies() {
       youtubeProxyList = list
     }
   } catch {}
-  const list = []
-  if (youtubeProxySingle && YOUTUBE_PROXY_RE.test(youtubeProxySingle)) list.push(youtubeProxySingle)
+  const list = [...loadStableYoutubeProxies()]
+  if (youtubeProxySingle && YOUTUBE_PROXY_RE.test(youtubeProxySingle) && !list.includes(youtubeProxySingle)) list.push(youtubeProxySingle)
   for (const value of youtubeProxyList) if (!list.includes(value)) list.push(value)
   return list
 }

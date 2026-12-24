@@ -37,6 +37,10 @@ const activeJobDirs = new Set()
 // kena bot-check; cookies YouTube tidak dipakai lagi.
 const YOUTUBE_PROXY_FILE = (process.env.YOUTUBE_PROXY_FILE || '/opt/kinosave/youtube-proxies.txt').trim()
 const YOUTUBE_PROXY_SINGLE = (process.env.YOUTUBE_PROXY || '').trim()
+// Egress stabil (mis. proxy ISP/residensial berbayar): selalu dicoba lebih dulu,
+// tidak pernah ditimpa refresh proksi publik. Rahasia tidak pernah dicetak.
+const YOUTUBE_STABLE_PROXY = (process.env.YOUTUBE_STABLE_PROXY || '').trim()
+const YOUTUBE_STABLE_PROXY_FILE = (process.env.YOUTUBE_STABLE_PROXY_FILE || '/opt/kinosave/youtube-stable-proxy.txt').trim()
 const YT_PROXY_RE = /^(https?|socks5h?):\/\/[^\s]+$/i
 const YT_PROXY_COOLDOWN_MS = 5 * 60 * 1000
 const YT_CLIENT_SETS = [
@@ -47,8 +51,40 @@ const YT_CLIENT_SETS = [
 ]
 let ytProxyList = []
 let ytProxyMtime = -1
+let ytStableList = []
+let ytStableMtime = -1
 let ytProxyCursor = 0
 const ytProxyCooldown = new Map()
+
+function maskProxy(value) {
+  return String(value || '').replace(/([a-z0-9]+:\/\/)[^\s/@]+@/gi, '$1***@')
+}
+
+function proxyHost(value) {
+  try { return new URL(value).host } catch { return 'host tidak valid' }
+}
+
+function loadStableYtProxies() {
+  try {
+    const mtime = statSync(YOUTUBE_STABLE_PROXY_FILE).mtimeMs
+    if (mtime !== ytStableMtime) {
+      ytStableMtime = mtime
+      const seen = new Set()
+      const list = []
+      for (const line of readFileSync(YOUTUBE_STABLE_PROXY_FILE, 'utf8').split(/\r?\n/)) {
+        const value = line.trim()
+        if (!value || value.startsWith('#') || !YT_PROXY_RE.test(value) || seen.has(value)) continue
+        seen.add(value)
+        list.push(value)
+      }
+      ytStableList = list
+    }
+  } catch {}
+  const list = []
+  if (YOUTUBE_STABLE_PROXY && YT_PROXY_RE.test(YOUTUBE_STABLE_PROXY)) list.push(YOUTUBE_STABLE_PROXY)
+  for (const value of ytStableList) if (!list.includes(value)) list.push(value)
+  return list
+}
 
 function loadYtProxies() {
   try {
@@ -66,8 +102,8 @@ function loadYtProxies() {
       ytProxyList = list
     }
   } catch {}
-  const list = []
-  if (YOUTUBE_PROXY_SINGLE && YT_PROXY_RE.test(YOUTUBE_PROXY_SINGLE)) list.push(YOUTUBE_PROXY_SINGLE)
+  const list = [...loadStableYtProxies()]
+  if (YOUTUBE_PROXY_SINGLE && YT_PROXY_RE.test(YOUTUBE_PROXY_SINGLE) && !list.includes(YOUTUBE_PROXY_SINGLE)) list.push(YOUTUBE_PROXY_SINGLE)
   for (const value of ytProxyList) if (!list.includes(value)) list.push(value)
   return list
 }
@@ -112,7 +148,7 @@ const IG_TT_RES = [1080, 720, 480, 360]
 const FPS_DEFAULT = [60, 30]
 const AUDIO_BITRATES = [320, 192, 128]
 
-function log(...args) { console.log(new Date().toISOString(), ...args) }
+function log(...args) { console.log(new Date().toISOString(), ...args.map((arg) => (typeof arg === 'string' ? maskProxy(arg) : arg))) }
 function sleep(ms) { return new Promise((resolve) => setTimeout(resolve, ms)) }
 function mb(bytes) { return (bytes / (1024 * 1024)).toFixed(1) }
 
@@ -527,8 +563,12 @@ function serviceState(name) {
 }
 function youtubeProxyStatus(now = Date.now()) {
   const lines = []
+  const stable = loadStableYtProxies()
   const all = loadYtProxies()
   const cooling = all.filter((proxy) => (ytProxyCooldown.get(proxy) || 0) > now).length
+  lines.push(stable.length
+    ? `🔒 Proksi stabil: terpasang (${stable.map(proxyHost).join(', ')})`
+    : '🔒 Proksi stabil: belum diatur (memakai proksi publik)')
   lines.push(`🔀 Proksi YouTube: ${all.length} aktif, ${cooling} cooldown`)
   try {
     const mtime = statSync(YOUTUBE_PROXY_FILE).mtimeMs
@@ -935,6 +975,7 @@ async function main() {
 
 export {
   detectPlatform, extractLink, friendlyError, safeTitle, parseDownloadCommand,
+  loadStableYtProxies, maskProxy, proxyHost,
   loadYtProxies, pickYtProxies, markYtProxy, resetYtProxyCooldown,
   rememberJob, setErrorMsg, lastJobs, saveLastJobs, pruneLastJobs, pruneBotTemp,
   sizeLabel, videoChoiceLabel, audioChoiceLabel, sizesEst, youtubeProxyStatus, buildStatus,

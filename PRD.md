@@ -6,9 +6,9 @@
 
 | Field | Nilai |
 | --- | --- |
-| Versi dokumen | 1.5.3 |
+| Versi dokumen | 1.6.0 |
 | Tanggal | 2026-12-24 |
-| Catatan | v1.5.3: fallback proksi berlapis, bersih-bersih temp/job otomatis, status proksi di `/status`, perkiraan ukuran & format di pilihan, tes unit bot. |
+| Catatan | v1.6.0: dukungan egress stabil (proksi ISP/residensial) sebagai prioritas, terpisah dari proksi publik; kredensial disamarkan. |
 | Owner | Farhan (kinosave.han06.web.id) |
 | Status | Dipakai (v0.1.0 ter-install di Windows) |
 | Repo | `github.com/Farhan-L4h/kinosave` |
@@ -547,6 +547,14 @@ cookies di-dedupe 24 jam. Restart manual lewat `kinosave-ctl restart` /
 - Alert cookies YouTube di-dedupe 24 jam. Restart lewat `kinosave-ctl restart`/`restart-api` ditandai manual sehingga tidak memicu alert restart layanan.
 - **Cleanup**: laporan harian ke Telegram berisi ukuran downloads, temp bot, log, total `/opt/kinosave`, dan disk bebas.
 - **Autostart & terminal**: hook `/etc/profile.d/kinosave-autostart.sh` + `/etc/bash.bashrc` (VPS tanpa systemd), `kinosave-term` (tmux) untuk sesi persisten, dan `kinosave-ctl restart-api`.
+
+### Update v1.6.0 — egress stabil (proksi ISP/residensial) sebagai prioritas
+
+- **Proksi stabil**: provider (`server.mjs`) dan bot (`bot.mjs`) membaca `YOUTUBE_STABLE_PROXY` (satu URL proxy, boleh berisi `user:pass@`) atau file `YOUTUBE_STABLE_PROXY_FILE` (default `/opt/kinosave/youtube-stable-proxy.txt`, satu proksi per baris, disarankan `chmod 600`). Proksi stabil selalu dicoba lebih dulu, lalu proksi publik sebagai cadangan, lalu koneksi langsung.
+- **Refresh publik**: `youtube-proxy-refresh.sh` melewati refresh proksi publik bila proksi stabil terpasang (log `proksi stabil terpasang; refresh proksi publik dilewati`). Daftar publik lama tetap menjadi cadangan sampai dihapus.
+- **Keamanan**: kredensial proxy disamarkan (`user:pass@` → `***@`) di log bot dan provider. `/status` hanya menampilkan host proksi stabil, bukan URL/kata sandi.
+- **Rekomendasi layanan**: proxy ISP/residensial statis (mis. IPRoyal) memberi satu IP egress tetap yang jarang kena bot-check YouTube. Setelah pengguna mendapat URL proxy, isi `YOUTUBE_STABLE_PROXY` di `/opt/kinosave/kinosave.env` (atau tulis ke file stabil) lalu `kinosave-ctl restart`; cek `/status` menampilkan `🔒 Proksi stabil: terpasang (host:port)`.
+- **Uji**: 10 tes unit lulus (termasuk urutan proksi stabil dan penyamaran kredensial). Di VPS belum ada kredensial proksi stabil; `/status` menampilkan `belum diatur`.
 
 ### Update v1.5.3 — fallback berlapis, cleanup, status proksi, info ukuran, tes
 
