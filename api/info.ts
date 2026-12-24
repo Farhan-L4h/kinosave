@@ -44,7 +44,8 @@ export default async function handler(request: VercelRequest, response: VercelRe
   const ip = String((Array.isArray(forwarded) ? forwarded[0] : forwarded) || '').split(',')[0].trim()
 
   const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), 25_000)
+  // YouTube lewat proksi egress bisa 15-25 s; beri ruang agar tidak putus di tengah.
+  const timeout = setTimeout(() => controller.abort(), 60_000)
   try {
     const headers: Record<string, string> = {
       Accept: 'application/json',

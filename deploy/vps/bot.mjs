@@ -28,6 +28,73 @@ const BOT_FLAG = process.env.BOT_FLAG || '/opt/kinosave/bot/enabled'
 const LOCAL_API = process.env.LOCAL_API || `http://127.0.0.1:${process.env.PORT || 9001}`
 const LOCAL_API_KEY = (process.env.LOCAL_DOWNLOAD_API_KEY || process.env.MEDIA_PROVIDER_API_KEY || '').trim()
 const LAST_JOB_FILE = join(RUN_DIR, 'bot-last-jobs.json')
+// Proksi egress YouTube (diisi youtube-proxy-refresh.sh). Dipakai bila IP VPS
+// kena bot-check; cookies YouTube tidak dipakai lagi.
+const YOUTUBE_PROXY_FILE = (process.env.YOUTUBE_PROXY_FILE || '/opt/kinosave/youtube-proxies.txt').trim()
+const YOUTUBE_PROXY_SINGLE = (process.env.YOUTUBE_PROXY || '').trim()
+const YT_PROXY_RE = /^(https?|socks5h?):\/\/[^\s]+$/i
+const YT_PROXY_COOLDOWN_MS = 5 * 60 * 1000
+const YT_CLIENT_SETS = [
+  'web_safari,visionos,mweb,web_embedded',
+  'visionos,web_safari,mweb,web_embedded',
+  'web_safari,tv_simply,web_embedded,mweb',
+  'web,mweb,web_safari,visionos',
+]
+let ytProxyList = []
+let ytProxyMtime = -1
+let ytProxyCursor = 0
+const ytProxyCooldown = new Map()
+
+function loadYtProxies() {
+  try {
+    const mtime = statSync(YOUTUBE_PROXY_FILE).mtimeMs
+    if (mtime !== ytProxyMtime) {
+      ytProxyMtime = mtime
+      const seen = new Set()
+      const list = []
+      for (const line of readFileSync(YOUTUBE_PROXY_FILE, 'utf8').split(/\r?\n/)) {
+        const value = line.trim()
+        if (!value || value.startsWith('#') || !YT_PROXY_RE.test(value) || seen.has(value)) continue
+        seen.add(value)
+        list.push(value)
+      }
+      ytProxyList = list
+    }
+  } catch {}
+  const list = []
+  if (YOUTUBE_PROXY_SINGLE && YT_PROXY_RE.test(YOUTUBE_PROXY_SINGLE)) list.push(YOUTUBE_PROXY_SINGLE)
+  for (const value of ytProxyList) if (!list.includes(value)) list.push(value)
+  return list
+}
+
+function pickYtProxies(limit = 4) {
+  const all = loadYtProxies()
+  if (!all.length) return []
+  const now = Date.now()
+  const picked = []
+  for (let i = 0; i < all.length && picked.length < limit; i += 1) {
+    const proxy = all[(ytProxyCursor + i) % all.length]
+    if ((ytProxyCooldown.get(proxy) || 0) > now) continue
+    picked.push(proxy)
+  }
+  if (!picked.length) {
+    const sorted = [...all].sort((a, b) => (ytProxyCooldown.get(a) || 0) - (ytProxyCooldown.get(b) || 0))
+    picked.push(...sorted.slice(0, Math.min(limit, sorted.length)))
+  }
+  ytProxyCursor = (ytProxyCursor + 1) % all.length
+  return picked
+}
+
+function markYtProxy(proxy, ok) {
+  if (!ok) {
+    ytProxyCooldown.set(proxy, Date.now() + YT_PROXY_COOLDOWN_MS)
+    return
+  }
+  ytProxyCooldown.delete(proxy)
+  if (ytProxyList.includes(proxy) && ytProxyList[0] !== proxy) {
+    ytProxyList = [proxy, ...ytProxyList.filter((item) => item !== proxy)]
+  }
+}
 
 const PLATFORMS = [
   { name: 'YouTube', hosts: new Set(['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be']) },
@@ -197,7 +264,7 @@ async function fetchMediaInfo(url) {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', 'Authorization': `Api-Key ${LOCAL_API_KEY}` },
     body: JSON.stringify({ url }),
-    signal: AbortSignal.timeout(25000),
+    signal: AbortSignal.timeout(60000),
   })
   const data = await response.json().catch(() => ({}))
   if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`)
@@ -205,6 +272,7 @@ async function fetchMediaInfo(url) {
 }
 
 async function downloadMedia({ dir, url, kind, quality, platform, fps }) {
+  const isYouTube = platform === 'YouTube'
   const common = [
     '--no-playlist', '--no-progress', '--no-warnings', '--newline',
     '--socket-timeout', '20', '--retries', '3',
@@ -215,12 +283,12 @@ async function downloadMedia({ dir, url, kind, quality, platform, fps }) {
   ]
   const formatArgs = buildFormatArgs(kind, quality, fps)
   const commonArgs = [...common]
-  if (platform === 'YouTube') commonArgs.push('--match-filter', `duration <= ${MAX_DURATION_SEC}`)
-  // yt-dlp menulis ulang file --cookies saat selesai; pakai salinan sementara
-  // per percobaan agar cookies utama tidak terpotong (mis. SID/LOGIN_INFO hilang).
-  const runOnce = async (extra = []) => {
+  if (isYouTube) commonArgs.push('--match-filter', `duration <= ${MAX_DURATION_SEC}`)
+  // Cookies hanya untuk Instagram/TikTok. YouTube memakai PO token (tanpa cookies)
+  // dan proksi egress bila IP VPS kena bot-check.
+  const runOnce = async (extra = [], useCookies = !isYouTube) => {
     const args = [...commonArgs, ...formatArgs, ...extra, url]
-    if (!COOKIES_FILE || !existsSync(COOKIES_FILE)) return run(YTDLP_BIN, args, JOB_TIMEOUT_MS)
+    if (!useCookies || !COOKIES_FILE || !existsSync(COOKIES_FILE)) return run(YTDLP_BIN, args, JOB_TIMEOUT_MS)
     const tempCookies = join(dir, `cookies-${randomBytes(4).toString('hex')}.txt`)
     copyFileSync(COOKIES_FILE, tempCookies)
     try {
@@ -229,16 +297,42 @@ async function downloadMedia({ dir, url, kind, quality, platform, fps }) {
       rmSync(tempCookies, { force: true })
     }
   }
-  let result
-  try {
+  const isSpaceMessage = (message) => /no space left on device|enospc|errno 28|could not create temporary directory|failed to extract/i.test(String(message || ''))
+  const isGateMessage = (message) => /sign in to confirm|not a bot|403|requested format|drm protected|only images/i.test(String(message || ''))
+  let result = null
+  if (!isYouTube) {
     result = await runOnce()
-  } catch (error) {
-    const message = String(error?.message || '')
-    // Saat disk penuh: gagal cepat, jangan retry otomatis; user bisa pakai /retry.
-    if (!/no space left on device|enospc|errno 28|could not create temporary directory|failed to extract/i.test(message)
-      && platform === 'YouTube' && /403|sign in to confirm|not a bot/i.test(message)) {
-      result = await runOnce(['--extractor-args', 'youtube:player_client=mweb,web_embedded,tv_simply,android_vr'])
-    } else throw error
+  } else {
+    let lastError = null
+    let gateError = null
+    const remember = (error) => {
+      const text = String(error?.message || error || '')
+      if (isSpaceMessage(text)) throw error
+      lastError = error
+      if (isGateMessage(text)) gateError = error
+    }
+    const proxies = pickYtProxies()
+    for (let index = 0; index < proxies.length && !result; index += 1) {
+      const proxy = proxies[index]
+      if (index > 0) await sleep(1000)
+      try {
+        result = await runOnce(['--proxy', proxy, '--extractor-args', `youtube:player_client=web_safari,visionos;fetch_pot=always${index > 0 ? ';formats=duplicate' : ''}`])
+        markYtProxy(proxy, true)
+        log('YouTube lewat proksi egress berhasil')
+      } catch (error) {
+        markYtProxy(proxy, false)
+        remember(error)
+      }
+    }
+    for (let attempt = 0; attempt < YT_CLIENT_SETS.length && !result; attempt += 1) {
+      if (attempt > 0) await sleep(1500)
+      try {
+        result = await runOnce(['--extractor-args', `youtube:player_client=${YT_CLIENT_SETS[attempt]};fetch_pot=always${attempt > 0 ? ';formats=duplicate' : ''}`])
+      } catch (error) {
+        remember(error)
+      }
+    }
+    if (!result) throw gateError || lastError || new Error('yt-dlp gagal')
   }
   const lines = result.stdout.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
   let file = lines[lines.length - 1]

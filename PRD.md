@@ -6,9 +6,9 @@
 
 | Field | Nilai |
 | --- | --- |
-| Versi dokumen | 1.5.0 |
-| Tanggal | 2026-12-23 |
-| Catatan | v1.5.0: YouTube tanpa cookies — PO Token provider (bgutil) + client visionos/web_safari (HLS) + retry otomatis. |
+| Versi dokumen | 1.5.1 |
+| Tanggal | 2026-12-24 |
+| Catatan | v1.5.1: fallback proksi egress YouTube terverifikasi (tanpa ganti cookies) untuk web, API, dan bot; refresh otomatis tiap 1 jam. |
 | Owner | Farhan (kinosave.han06.web.id) |
 | Status | Dipakai (v0.1.0 ter-install di Windows) |
 | Repo | `github.com/Farhan-L4h/kinosave` |
@@ -336,6 +336,7 @@ Komponen di VPS (`/opt/kinosave`):
 - `bot/bot.mjs` — bot Telegram terpisah (token khusus KinoSave).
 - `bot/monitor.mjs` — pemantau log + alert ke chat id 7035692786.
 - `/usr/local/bin/kinosave-ctl` — kontrol service + watchdog (flock, loop 10 s).
+- `bin/youtube-proxy-refresh.sh` — pengisi `/opt/kinosave/youtube-proxies.txt` (proksi egress YouTube tervalidasi; dijalankan watchdog tiap 1 jam di latar belakang).
 - Cloudflare tunnel `kinosave-api` (protocol http2).
 
 Kontrol: `kinosave-ctl start|stop|restart|status|ensure`. Autostart via hook
@@ -519,7 +520,7 @@ cookies di-dedupe 24 jam. Restart manual lewat `kinosave-ctl restart` /
     kelebihan dijawab `429 BUSY`/`RATE_LIMITED`, tidak diantrekan tanpa batas.
     Rate limit default 12 download/10 menit per IP (metadata 40/10 menit). Bot
     Telegram memproses job antrean satu per satu secara berurutan (`enqueue`).
-13. **Cookies YouTube** — (v1.5.0) provider tidak lagi memakai cookies untuk YouTube; bot-check diatasi dengan PO Token provider (`/opt/kinosave/bgutil`, layanan `pot` di `kinosave-ctl`) dan client `visionos`/`web_safari`. `YOUTUBE_COOKIES_FILE` opsional; cookies tetap dipakai untuk Instagram/TikTok. Aturan lama tetap berlaku bila cookies dipakai: simpan hanya di VPS (`/root/.kinosave/cookies.txt`,
+13. **Cookies YouTube** — (v1.5.1) provider dan bot tidak memakai cookies untuk YouTube; bot-check diatasi dengan PO Token provider (`/opt/kinosave/bgutil`, layanan `pot` di `kinosave-ctl`), client `web_safari`/`visionos`, dan fallback proksi egress dari `/opt/kinosave/youtube-proxies.txt` (env `YOUTUBE_PROXY` / `YOUTUBE_PROXY_FILE`). Proksi divalidasi dengan yt-dlp pada video uji dan diperbarui `youtube-proxy-refresh.sh` lewat watchdog tiap 1 jam. `YOUTUBE_COOKIES_FILE` opsional; cookies tetap dipakai untuk Instagram/TikTok. Aturan lama tetap berlaku bila cookies dipakai: simpan hanya di VPS (`/root/.kinosave/cookies.txt`,
     chmod 600, jangan pernah masuk Git). Ekspor ulang lewat jendela
     privat/incognito satu tab → login YouTube → buka
     `https://www.youtube.com/robots.txt` → ekspor cookie `youtube.com` (wajib
@@ -546,6 +547,14 @@ cookies di-dedupe 24 jam. Restart manual lewat `kinosave-ctl restart` /
 - Alert cookies YouTube di-dedupe 24 jam. Restart lewat `kinosave-ctl restart`/`restart-api` ditandai manual sehingga tidak memicu alert restart layanan.
 - **Cleanup**: laporan harian ke Telegram berisi ukuran downloads, temp bot, log, total `/opt/kinosave`, dan disk bebas.
 - **Autostart & terminal**: hook `/etc/profile.d/kinosave-autostart.sh` + `/etc/bash.bashrc` (VPS tanpa systemd), `kinosave-term` (tmux) untuk sesi persisten, dan `kinosave-ctl restart-api`.
+
+### Update v1.5.1 — proksi egress YouTube (tanpa ganti cookies)
+
+- **Masalah**: IP VPS Altare (`172.241.7.163`) sering kena bot-check YouTube; PO token saja belum cukup untuk video uji `Ws_R9j2wfig`. User minta cara yang benar-benar bisa mengunduh tanpa ganti cookies.
+- **Egress proksi**: provider (`server.mjs`) dan bot (`bot.mjs`) kini membaca `/opt/kinosave/youtube-proxies.txt` (atau env `YOUTUBE_PROXY_FILE` / `YOUTUBE_PROXY`). Bila ada proksi, unduhan/metadata YouTube langsung memakai `yt-dlp --proxy <proksi>` dengan `player_client=web_safari,visionos;fetch_pot=always` (tanpa cookies, HLS); bila proksi gagal, proksi berikutnya dicoba lalu fallback ke koneksi langsung dengan urutan client lain. Proksi yang berhasil dipindah ke depan; proksi gagal di-cooldown 5 menit. TikTok/Instagram tetap langsung + cookies biasa.
+- **Refresh proksi**: `deploy/vps/youtube-proxy-refresh.sh` → `/opt/kinosave/bin/youtube-proxy-refresh.sh` mengumpulkan proksi publik, cek koneksi YouTube (`generate_204`), lalu validasi dengan yt-dlp `web_safari` + PO token pada `Ws_R9j2wfig`; daftar valid ditulis atomik. Watchdog `kinosave-ctl` menjalankannya di latar belakang tiap 1 jam (lock `/dev/shm/kinosave-proxy-refresh.lock`, log `/var/log/kinosave/proxy-refresh.log`, temp dibersihkan otomatis).
+- **Bot & web**: `downloadMedia` bot untuk YouTube tidak lagi memakai `--cookies`; memakai PO token + proksi yang sama dengan provider. Timeout `/api/info` bot dan adapter Vercel (`api/info.ts`) dinaikkan ke 60 s karena metadata lewat proksi bisa 15-25 s.
+- **Uji**: tanpa cookies, `Ws_R9j2wfig` berhasil diunduh 720p (format HLS 300) lewat proksi; `/api/info` dan `/api/download` (web/API) serta jalur bot diuji ulang.
 
 ### Update v1.5.0 — YouTube tanpa ganti cookies (PO Token)
 

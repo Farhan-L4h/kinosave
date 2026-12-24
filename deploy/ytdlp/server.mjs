@@ -1,4 +1,4 @@
-import { appendFileSync, copyFileSync, createReadStream, existsSync, mkdirSync, readdir, readdirSync, rename, stat, statSync, unlink, unlinkSync } from 'node:fs'
+import { appendFileSync, copyFileSync, createReadStream, existsSync, mkdirSync, readFileSync, readdir, readdirSync, rename, stat, statSync, unlink, unlinkSync } from 'node:fs'
 import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
@@ -19,6 +19,10 @@ const cookiesFile = process.env.COOKIES_FILE?.trim() || '/root/.kinosave/cookies
 // YouTube memakai PO token (plugin bgutil), bukan cookies, agar tidak perlu ganti cookies.
 // Cookies YouTube hanya dipakai jika YOUTUBE_COOKIES_FILE diisi eksplisit.
 const youtubeCookiesFile = process.env.YOUTUBE_COOKIES_FILE?.trim() || null
+// Egress cadangan: bila IP VPS kena bot-check, yt-dlp YouTube dicoba lewat proksi
+// publik yang sudah divalidasi (daftar diperbarui oleh youtube-proxy-refresh.sh).
+const youtubeProxyFile = process.env.YOUTUBE_PROXY_FILE?.trim() || '/opt/kinosave/youtube-proxies.txt'
+const youtubeProxySingle = process.env.YOUTUBE_PROXY?.trim() || ''
 const maxConcurrent = Number(process.env.MAX_CONCURRENT || 2)
 const maxPerIp = Number(process.env.MAX_ACTIVE_PER_IP || 2)
 const maxDurationSec = Number(process.env.MAX_DURATION || 1800)
@@ -149,6 +153,66 @@ const youtubeClientSets = [
 ]
 const youtubeExtractorArgs = (clients, { duplicate = false } = {}) =>
   `youtube:player_client=${clients};fetch_pot=always${duplicate ? ';formats=duplicate' : ''}`
+
+const YOUTUBE_PROXY_RE = /^(https?|socks5h?):\/\/[^\s]+$/i
+const YOUTUBE_PROXY_MAX_ATTEMPTS = 4
+const YOUTUBE_PROXY_COOLDOWN_MS = 5 * 60 * 1000
+let youtubeProxyList = []
+let youtubeProxyMtime = -1
+let youtubeProxyCursor = 0
+const youtubeProxyCooldown = new Map()
+
+function loadYoutubeProxies() {
+  try {
+    const mtime = statSync(youtubeProxyFile).mtimeMs
+    if (mtime !== youtubeProxyMtime) {
+      youtubeProxyMtime = mtime
+      const seen = new Set()
+      const list = []
+      for (const line of readFileSync(youtubeProxyFile, 'utf8').split(/\r?\n/)) {
+        const value = line.trim()
+        if (!value || value.startsWith('#') || !YOUTUBE_PROXY_RE.test(value) || seen.has(value)) continue
+        seen.add(value)
+        list.push(value)
+      }
+      youtubeProxyList = list
+    }
+  } catch {}
+  const list = []
+  if (youtubeProxySingle && YOUTUBE_PROXY_RE.test(youtubeProxySingle)) list.push(youtubeProxySingle)
+  for (const value of youtubeProxyList) if (!list.includes(value)) list.push(value)
+  return list
+}
+
+function pickYoutubeProxies() {
+  const all = loadYoutubeProxies()
+  if (!all.length) return []
+  const now = Date.now()
+  const picked = []
+  for (let i = 0; i < all.length && picked.length < YOUTUBE_PROXY_MAX_ATTEMPTS; i += 1) {
+    const proxy = all[(youtubeProxyCursor + i) % all.length]
+    if ((youtubeProxyCooldown.get(proxy) || 0) > now) continue
+    picked.push(proxy)
+  }
+  if (!picked.length) {
+    const sorted = [...all].sort((a, b) => (youtubeProxyCooldown.get(a) || 0) - (youtubeProxyCooldown.get(b) || 0))
+    picked.push(...sorted.slice(0, Math.min(YOUTUBE_PROXY_MAX_ATTEMPTS, sorted.length)))
+  }
+  youtubeProxyCursor = (youtubeProxyCursor + 1) % all.length
+  return picked
+}
+
+function markYoutubeProxy(proxy, ok) {
+  if (!ok) {
+    youtubeProxyCooldown.set(proxy, Date.now() + YOUTUBE_PROXY_COOLDOWN_MS)
+    return
+  }
+  youtubeProxyCooldown.delete(proxy)
+  // Proksi yang berhasil dipindah ke depan agar unduhan berikutnya cepat.
+  if (youtubeProxyList.includes(proxy) && youtubeProxyList[0] !== proxy) {
+    youtubeProxyList = [proxy, ...youtubeProxyList.filter((item) => item !== proxy)]
+  }
+}
 
 const SPACE_ERROR_RE = /no space left on device|enospc|errno 28|could not create temporary directory|failed to extract/i
 
@@ -281,43 +345,56 @@ async function runYtDlp(args, { platform = '', onStdout } = {}) {
     }
   }
   const fullArgs = [...cookieArgs, ...args]
+  const isSpaceError = (message) => SPACE_ERROR_RE.test(String(message || ''))
+  const isGateError = (message) => /sign in to confirm|not a bot|confirm you.re not a bot|403|requested format|drm protected|only images/i.test(String(message || ''))
   try {
-    try {
-      return await runCommand('yt-dlp', fullArgs, { onStdout })
-    } catch (error) {
-      const message = error instanceof Error ? error.message : ''
-      // Saat disk penuh: gagal cepat, jangan retry otomatis; user bisa pakai /retry.
-      if (SPACE_ERROR_RE.test(message)) throw error
-      if (platform !== 'youtube') throw error
-      const isBotCheck = /sign in to confirm|not a bot|confirm you.re not a bot/i.test(message)
-      if (isBotCheck || message.includes('403')) {
-        // Gagal bot-check bisa acak per permintaan; coba ulang dengan PO token
-        // baru dan urutan player client lain (tanpa mengganti cookies).
-        const url = fullArgs[fullArgs.length - 1]
-        const baseArgs = []
-        for (let i = 0; i < fullArgs.length - 1; i += 1) {
-          if (fullArgs[i] === '--extractor-args') { i += 1; continue }
-          baseArgs.push(fullArgs[i])
-        }
-        let lastError = error
-        for (let attempt = 0; attempt < youtubeClientSets.length; attempt += 1) {
-          const clients = youtubeClientSets[attempt]
-          const note = attempt === 0 ? 'mencoba ulang' : `percobaan ulang ${attempt + 1}`
-          logLine(`yt-dlp YouTube ditolak; ${note} dengan player client ${clients} + PO token baru.`)
-          if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 2000))
-          try {
-            const retryArgs = [...baseArgs, '--extractor-args', youtubeExtractorArgs(clients, { duplicate: true }), url]
-            return await runCommand('yt-dlp', retryArgs, { onStdout })
-          } catch (retryError) {
-            lastError = retryError
-            const retryMessage = retryError instanceof Error ? retryError.message : ''
-            if (!/sign in to confirm|not a bot|confirm you.re not a bot|403/i.test(retryMessage)) throw retryError
-          }
-        }
-        throw lastError
-      }
-      throw error
+    if (platform !== 'youtube') return await runCommand('yt-dlp', fullArgs, { onStdout })
+    const url = fullArgs[fullArgs.length - 1]
+    const baseArgs = []
+    for (let i = 0; i < fullArgs.length - 1; i += 1) {
+      if (fullArgs[i] === '--extractor-args' || fullArgs[i] === '--proxy') { i += 1; continue }
+      baseArgs.push(fullArgs[i])
     }
+    let lastError = null
+    let gateError = null
+    const remember = (error) => {
+      lastError = error
+      const text = error instanceof Error ? error.message : String(error || '')
+      if (isSpaceError(text)) throw error
+      if (isGateError(text)) gateError = error
+    }
+    // 1) Proksi egress terverifikasi (tanpa ganti cookies).
+    const proxies = pickYoutubeProxies()
+    for (let index = 0; index < proxies.length; index += 1) {
+      const proxy = proxies[index]
+      logLine(`yt-dlp YouTube: mencoba lewat proksi egress (${index + 1}/${proxies.length}) + PO token baru.`)
+      if (index > 0) await new Promise((resolve) => setTimeout(resolve, 1000))
+      try {
+        const proxiedArgs = [...baseArgs, '--proxy', proxy, '--extractor-args', youtubeExtractorArgs('web_safari,visionos', { duplicate: index > 0 }), url]
+        const output = await runCommand('yt-dlp', proxiedArgs, { onStdout })
+        markYoutubeProxy(proxy, true)
+        logLine('yt-dlp YouTube: berhasil lewat proksi egress.')
+        return output
+      } catch (error) {
+        markYoutubeProxy(proxy, false)
+        remember(error)
+      }
+    }
+    // 2) Tanpa proksi (atau semua proksi gagal): coba langsung dengan PO token
+    // baru dan urutan player client lain.
+    for (let attempt = 0; attempt < youtubeClientSets.length; attempt += 1) {
+      const clients = youtubeClientSets[attempt]
+      const note = attempt === 0 ? 'mencoba ulang' : `percobaan ulang ${attempt + 1}`
+      logLine(`yt-dlp YouTube ditolak; ${note} dengan player client ${clients} + PO token baru.`)
+      if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 2000))
+      try {
+        const retryArgs = [...baseArgs, '--extractor-args', youtubeExtractorArgs(clients, { duplicate: attempt > 0 }), url]
+        return await runCommand('yt-dlp', retryArgs, { onStdout })
+      } catch (error) {
+        remember(error)
+      }
+    }
+    throw gateError || lastError || new Error('yt-dlp gagal')
   } finally {
     if (tempCookieFile) unlink(tempCookieFile, () => {})
   }

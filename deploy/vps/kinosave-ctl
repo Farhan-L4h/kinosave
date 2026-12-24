@@ -11,6 +11,7 @@ WATCHDOG_PID="$RUN_DIR/watchdog.pid"
 WATCHDOG_LOCK="/dev/shm/kinosave-watchdog.lock"
 CTL_LOCK="/dev/shm/kinosave-ctl.lock"
 LAST_CLEANUP="/dev/shm/kinosave-last-cleanup"
+LAST_PROXY_REFRESH="/dev/shm/kinosave-last-proxy-refresh"
 BOT_FLAG="$APP_DIR/bot/enabled"
 MAX_LOG_BYTES=2097152
 SETSID=$(command -v setsid || true)
@@ -133,6 +134,23 @@ maybe_daily_cleanup() {
   if [ $((now - last)) -ge 86400 ]; then run_cleanup; fi
 }
 
+# Segarkan daftar proksi egress YouTube di latar belakang (default tiap 1 jam).
+maybe_proxy_refresh() {
+  local last=0 now script="$APP_DIR/bin/youtube-proxy-refresh.sh"
+  [ -x "$script" ] || return 0
+  now=$(date +%s)
+  [ -f "$LAST_PROXY_REFRESH" ] && last=$(cat "$LAST_PROXY_REFRESH" 2>/dev/null || echo 0)
+  case "$last" in ''|*[!0-9]*) last=0;; esac
+  if [ $((now - last)) -ge "${PROXY_REFRESH_INTERVAL:-3600}" ]; then
+    date +%s > "$LAST_PROXY_REFRESH" 2>/dev/null || true
+    if [ -n "$SETSID" ]; then
+      setsid nohup nice -n 10 "$script" >/dev/null 2>&1 < /dev/null 8>&- 9>&- &
+    else
+      nohup nice -n 10 "$script" >/dev/null 2>&1 < /dev/null &
+    fi
+  fi
+}
+
 watchdog_main() {
   exec 9>>"$WATCHDOG_LOCK" || exit 1
   flock -n 9 || exit 0
@@ -140,6 +158,7 @@ watchdog_main() {
   trap 'rm -f "$WATCHDOG_PID"; exit 0' TERM INT
   while true; do
     maybe_daily_cleanup
+    maybe_proxy_refresh
     ensure_all
     sleep 10 &
     wait $!

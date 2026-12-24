@@ -347,6 +347,28 @@ YouTube account cookies are no longer valid` (sesi cookies sudah dirotasi).
 Ekspor ulang cookies dari jendela privat baru (lihat aturan Cookies YouTube)
 agar unduhan YouTube stabil.
 
+### YouTube tanpa cookies — proksi egress (v1.5.1)
+
+IP VPS Altare (`172.241.7.163`) masih sering kena bot-check YouTube walau PO
+Token aktif. Solusi tanpa ganti cookies: egress YouTube lewat proksi publik yang
+sudah divalidasi.
+
+- Daftar proksi: `/opt/kinosave/youtube-proxies.txt` (satu proksi per baris;
+  env `YOUTUBE_PROXY_FILE` atau `YOUTUBE_PROXY` bisa menimpa).
+- `server.mjs` dan `bot.mjs`: untuk YouTube, yt-dlp dipanggil dengan
+  `--proxy <proksi> --extractor-args "youtube:player_client=web_safari,visionos;fetch_pot=always"`
+  (HLS, tanpa cookies). Proksi dicoba berurutan (yang terakhir berhasil dipindah
+  ke depan; yang gagal di-cooldown 5 menit), lalu fallback ke koneksi langsung
+  dengan urutan client lain. TikTok/Instagram tidak lewat proksi.
+- Refresh otomatis: `/opt/kinosave/bin/youtube-proxy-refresh.sh` (sumber
+  `deploy/vps/youtube-proxy-refresh.sh`) mengumpulkan proksi publik, cek
+  `generate_204`, validasi yt-dlp pada `Ws_R9j2wfig`, lalu menulis daftar
+  atomik. Watchdog `kinosave-ctl` menjalankannya tiap 1 jam di latar belakang
+  (`PROXY_REFRESH_INTERVAL`), lock `/dev/shm/kinosave-proxy-refresh.lock`, log
+  `/var/log/kinosave/proxy-refresh.log`, folder kerja dihapus setelah selesai.
+- Timeout metadata `/api/info` di bot dan adapter Vercel (`api/info.ts`) dinaikkan ke 60 s (lewat proksi 15-25 s).
+- Uji: `Ws_R9j2wfig` terunduh 720p lewat proksi tanpa cookies (h264/aac) lewat API lokal, website publik, dan fungsi unduh bot.
+
 ### YouTube tanpa cookies — PO Token (v1.5.0)
 
 Bot-check YouTube diatasi tanpa ganti cookies: `bgutil-ytdlp-pot-provider` v2.0.2
@@ -457,9 +479,9 @@ dari batas 8.0 GB`, dan laporan cleanup menampilkan `Data KinoSave: X / 8 GB`.
 scp -P 26389 deploy/ytdlp/server.mjs root@sg-sgp06.altare.global:/opt/kinosave/deploy/ytdlp/server.mjs
 scp -P 26389 deploy/ytdlp/cookies.txt root@sg-sgp06.altare.global:/root/.kinosave/cookies.txt
 scp -P 26389 deploy/vps/bot.mjs deploy/vps/monitor.mjs root@sg-sgp06.altare.global:/opt/kinosave/bot/
-scp -P 26389 deploy/vps/cleanup.sh root@sg-sgp06.altare.global:/opt/kinosave/bin/cleanup.sh
+scp -P 26389 deploy/vps/cleanup.sh deploy/vps/youtube-proxy-refresh.sh root@sg-sgp06.altare.global:/opt/kinosave/bin/
 scp -P 26389 deploy/vps/kinosave-ctl root@sg-sgp06.altare.global:/usr/local/bin/kinosave-ctl
-ssh -p 26389 root@sg-sgp06.altare.global 'chmod +x /usr/local/bin/kinosave-ctl /opt/kinosave/bin/cleanup.sh; kinosave-ctl restart'
+ssh -p 26389 root@sg-sgp06.altare.global 'chmod +x /usr/local/bin/kinosave-ctl /opt/kinosave/bin/cleanup.sh /opt/kinosave/bin/youtube-proxy-refresh.sh; kinosave-ctl restart'
 ```
 
 
