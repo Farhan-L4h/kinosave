@@ -12,6 +12,7 @@
     "lint": "eslint .",
     "preview": "vite preview",
     "download-server": "node deploy/ytdlp/server.mjs",
+    "test:bot": "node --test deploy/vps/bot.test.mjs",
     "dev:all": "concurrently \"npm run download-server\" \"npm run dev\"",
     "start:server": "powershell -ExecutionPolicy Bypass -File scripts\\start-server.ps1"
   },

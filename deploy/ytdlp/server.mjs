@@ -639,7 +639,42 @@ const server = createServer(async (request, response) => {
       if (!resolutions.length) {
         return sendError(response, 422, 'NO_VIDEO', 'Post ini tidak berisi video yang bisa diunduh.')
       }
-      return send(response, 200, { title: safeFileTitle(info.title || ''), resolutions, fps, platform })
+      // Perkiraan ukuran per resolusi (byte dihitung dari filesize/bitrate).
+      const durationSec = Number(info.duration) || 0
+      const estimateBytes = (item) => {
+        const direct = Number(item.filesize) || Number(item.filesize_approx)
+        if (direct > 0) return direct
+        const tbr = Number(item.tbr) || Number(item.abr) || 0
+        return tbr > 0 && durationSec > 0 ? (tbr * 1000 / 8) * durationSec : 0
+      }
+      const snappedHeight = (item) => {
+        const w = Number(item.width) || 0
+        const h = Number(item.height) || 0
+        const raw = w && h ? Math.min(w, h) : (h || w)
+        return snapQuality(raw)
+      }
+      const audioBytes = formats
+        .filter((item) => item.acodec && item.acodec !== 'none' && (!item.vcodec || item.vcodec === 'none'))
+        .map(estimateBytes)
+        .filter((value) => value > 0)
+        .sort((a, b) => b - a)[0] || 0
+      const videoBytesByRes = new Map()
+      for (const item of formats) {
+        if (!item.vcodec || item.vcodec === 'none') continue
+        const q = snappedHeight(item)
+        if (!q) continue
+        const bytes = estimateBytes(item)
+        if (!(bytes > 0)) continue
+        const key = String(q)
+        videoBytesByRes.set(key, Math.max(videoBytesByRes.get(key) || 0, bytes))
+      }
+      const sizes = {}
+      for (const res of resolutions) {
+        const videoBytes = videoBytesByRes.get(res) || 0
+        if (videoBytes > 0) sizes[res] = Math.round(((videoBytes + audioBytes) / (1024 * 1024)) * 10) / 10
+      }
+      const duration = durationSec > 0 ? Math.round(durationSec) : undefined
+      return send(response, 200, { title: safeFileTitle(info.title || ''), resolutions, fps, platform, sizes, duration })
     } catch (error) {
       const raw = error instanceof Error ? error.message : String(error)
       const friendly = classifyError(raw)

@@ -347,6 +347,30 @@ YouTube account cookies are no longer valid` (sesi cookies sudah dirotasi).
 Ekspor ulang cookies dari jendela privat baru (lihat aturan Cookies YouTube)
 agar unduhan YouTube stabil.
 
+### Fallback berlapis, cleanup, status proksi, info ukuran, tes (v1.5.3)
+
+- **Fallback YouTube berlapis di bot**: setiap proksi dicoba dengan dua set
+  client (`web_safari,visionos` lalu `visionos,web_safari`); proksi hanya
+  di-cooldown bila kedua varian gagal. Bila semua proksi gagal, bot mencoba
+  koneksi langsung dengan set client lain. Setiap percobaan ditulis di
+  `bot.log`.
+- **Cleanup otomatis**: tiap 30 menit bot menghapus folder job di
+  `/var/tmp/kinosave-bot` yang lebih tua dari 2 jam (folder job aktif tidak
+  disentuh) dan membuang entri `bot-last-jobs.json` yang lebih tua dari 7 hari,
+  juga saat start.
+- **`/status`**: kini menampilkan jumlah proksi YouTube aktif/cooldown, waktu
+  daftar diperbarui, perkiraan refresh berikutnya, dan peringatan bila daftar
+  proksi kosong (YouTube akan memakai koneksi langsung yang rawan bot-check).
+- **Info format & ukuran**: `/api/info` mengembalikan `sizes` (perkiraan MB per
+  resolusi) dan `duration`. Bot menampilkan durasi, `Format: MP4 (H.264/AAC)`,
+  label tombol `720p · ±4.6 MB`, `128 kbps · ±0.9 MB`, dan perkiraan ukuran di
+  layar FPS. Label kembali polos bila metadata gagal.
+- **Tes unit**: `deploy/vps/bot.test.mjs` (`npm run test:bot`, 8 tes) mencakup
+  deteksi platform/link, `friendlyError`, `rememberJob`/`errorMsgId`, prune
+  job & temp, pemilihan proksi/cooldown, label ukuran, dan status proksi.
+- **Uji bot nyata**: `Ws_R9j2wfig` menampilkan tombol berukuran, 720p/60fps
+  sukses 11:39Z (1.3 MB, 131 s, proksi percobaan 1), temp bot kosong.
+
 ### `/retry` menghapus pesan error lama (v1.5.2)
 
 Saat job gagal, ID pesan error disimpan di `/run/kinosave/bot-last-jobs.json`

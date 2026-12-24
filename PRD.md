@@ -6,9 +6,9 @@
 
 | Field | Nilai |
 | --- | --- |
-| Versi dokumen | 1.5.2 |
+| Versi dokumen | 1.5.3 |
 | Tanggal | 2026-12-24 |
-| Catatan | v1.5.2: `/retry` menghapus pesan error lama di chat otomatis setelah unduhan berhasil. |
+| Catatan | v1.5.3: fallback proksi berlapis, bersih-bersih temp/job otomatis, status proksi di `/status`, perkiraan ukuran & format di pilihan, tes unit bot. |
 | Owner | Farhan (kinosave.han06.web.id) |
 | Status | Dipakai (v0.1.0 ter-install di Windows) |
 | Repo | `github.com/Farhan-L4h/kinosave` |
@@ -547,6 +547,15 @@ cookies di-dedupe 24 jam. Restart manual lewat `kinosave-ctl restart` /
 - Alert cookies YouTube di-dedupe 24 jam. Restart lewat `kinosave-ctl restart`/`restart-api` ditandai manual sehingga tidak memicu alert restart layanan.
 - **Cleanup**: laporan harian ke Telegram berisi ukuran downloads, temp bot, log, total `/opt/kinosave`, dan disk bebas.
 - **Autostart & terminal**: hook `/etc/profile.d/kinosave-autostart.sh` + `/etc/bash.bashrc` (VPS tanpa systemd), `kinosave-term` (tmux) untuk sesi persisten, dan `kinosave-ctl restart-api`.
+
+### Update v1.5.3 — fallback berlapis, cleanup, status proksi, info ukuran, tes
+
+- **Fallback berlapis YouTube di bot**: tiap proksi dicoba dengan dua set client (`web_safari,visionos` lalu `visionos,web_safari`); proksi di-cooldown 5 menit hanya bila semua varian gagal. Setelah proksi habis, bot mencoba koneksi langsung dengan set client lain. Tiap percobaan dicatat di `bot.log`.
+- **Bersih-bersih otomatis**: tiap 30 menit bot menghapus folder job di `/var/tmp/kinosave-bot` yang lebih tua dari 2 jam (folder job aktif dilewati) dan membuang entri `bot-last-jobs.json` yang lebih tua dari 7 hari, termasuk saat start.
+- **`/status` proksi**: menampilkan jumlah proksi aktif dan yang cooldown, waktu daftar diperbarui, perkiraan refresh berikutnya (dari `/dev/shm/kinosave-last-proxy-refresh` dan `PROXY_REFRESH_INTERVAL`), serta peringatan bila proksi kosong.
+- **Info format dan perkiraan ukuran**: `/api/info` (`server.mjs`) kini mengembalikan `sizes` (perkiraan MB per resolusi dari filesize/bitrate format video + audio) dan `duration`. Bot menampilkan durasi, `Format: MP4 (H.264/AAC)`, label tombol seperti `720p · ±4.6 MB`, label audio `128 kbps · ±0.9 MB`, dan mengulang perkiraan ukuran di layar FPS. Bila metadata gagal, label kembali polos.
+- **Tes unit** (`deploy/vps/bot.test.mjs`, `npm run test:bot`): platform/link, `friendlyError`, `rememberJob`/`errorMsgId`, prune job & temp, pemilihan proksi/cooldown, label ukuran, status proksi. 8 tes lulus.
+- **Uji bot nyata** `Ws_R9j2wfig`: tombol `360p · ±1.1 MB`, `480p · ±1.8 MB`, `720p · ±4.6 MB`, `1080p · ±8.1 MB`; pilih 720p/60fps → sukses 11:39Z (1.3 MB, 131 s, proksi percobaan 1); `/var/tmp/kinosave-bot` kosong.
 
 ### Update v1.5.2 — `/retry` hapus pesan error lama otomatis
 

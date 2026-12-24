@@ -5,9 +5,9 @@ import { copyFileSync, existsSync, mkdirSync, openAsBlob, readFileSync, readdirS
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:net'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 
 const TOKEN = (process.env.TELEGRAM_BOT_TOKEN || '').trim()
-if (!TOKEN) { console.error('TELEGRAM_BOT_TOKEN belum diisi'); process.exit(1) }
 const API = `https://api.telegram.org/bot${TOKEN}`
 const ALLOWED_CHATS = new Set((process.env.TELEGRAM_ALLOWED_CHATS || '').split(',').map((v) => v.trim()).filter(Boolean))
 const TMP_ROOT = process.env.BOT_TMP_DIR || '/var/tmp/kinosave-bot'
@@ -28,6 +28,11 @@ const BOT_FLAG = process.env.BOT_FLAG || '/opt/kinosave/bot/enabled'
 const LOCAL_API = process.env.LOCAL_API || `http://127.0.0.1:${process.env.PORT || 9001}`
 const LOCAL_API_KEY = (process.env.LOCAL_DOWNLOAD_API_KEY || process.env.MEDIA_PROVIDER_API_KEY || '').trim()
 const LAST_JOB_FILE = join(RUN_DIR, 'bot-last-jobs.json')
+const LAST_PROXY_REFRESH_FILE = process.env.LAST_PROXY_REFRESH_FILE || '/dev/shm/kinosave-last-proxy-refresh'
+const PROXY_REFRESH_INTERVAL_SEC = Number(process.env.PROXY_REFRESH_INTERVAL || 3600)
+const LAST_JOB_TTL_MS = 7 * 24 * 3600 * 1000
+const TEMP_JOB_TTL_MS = 2 * 3600 * 1000
+const activeJobDirs = new Set()
 // Proksi egress YouTube (diisi youtube-proxy-refresh.sh). Dipakai bila IP VPS
 // kena bot-check; cookies YouTube tidak dipakai lagi.
 const YOUTUBE_PROXY_FILE = (process.env.YOUTUBE_PROXY_FILE || '/opt/kinosave/youtube-proxies.txt').trim()
@@ -171,13 +176,40 @@ function saveLastJobs() {
   } catch {}
 }
 
+function pruneLastJobs(now = Date.now()) {
+  let changed = false
+  for (const [key, item] of Object.entries(lastJobs)) {
+    if (!item || now - Number(item.at || 0) > LAST_JOB_TTL_MS) {
+      delete lastJobs[key]
+      changed = true
+    }
+  }
+  return changed
+}
+
+// Hapus folder job lama yang tertinggal (mis. bot mati saat job berjalan).
+function pruneBotTemp(maxAgeMs = TEMP_JOB_TTL_MS, now = Date.now()) {
+  let removed = 0
+  let entries = []
+  try { entries = readdirSync(TMP_ROOT, { withFileTypes: true }) } catch { return removed }
+  for (const entry of entries) {
+    const full = join(TMP_ROOT, entry.name)
+    if (activeJobDirs.has(full)) continue
+    try {
+      if (now - statSync(full).mtimeMs > maxAgeMs) {
+        rmSync(full, { recursive: true, force: true })
+        removed += 1
+      }
+    } catch {}
+  }
+  return removed
+}
+
 function rememberJob(chatId, job) {
   const now = Date.now()
   const prev = lastJobs[String(chatId)]
   lastJobs[String(chatId)] = { ...job, title: safeTitle(job.title), at: now, errorMsgId: prev?.errorMsgId ?? null }
-  for (const [key, item] of Object.entries(lastJobs)) {
-    if (!item || now - Number(item.at || 0) > 7 * 24 * 3600 * 1000) delete lastJobs[key]
-  }
+  pruneLastJobs(now)
   saveLastJobs()
 }
 
@@ -323,23 +355,36 @@ async function downloadMedia({ dir, url, kind, quality, platform, fps }) {
       lastError = error
       if (isGateMessage(text)) gateError = error
     }
+    // Fallback berlapis: tiap proksi dicoba dengan dua set client, lalu
+    // koneksi langsung dengan set client lain. Berhenti di percobaan pertama
+    // yang berhasil; error ruang disk langsung menghentikan semua percobaan.
     const proxies = pickYtProxies()
+    const clientVariants = ['web_safari,visionos', 'visionos,web_safari']
+    let proxyAttempts = 0
     for (let index = 0; index < proxies.length && !result; index += 1) {
       const proxy = proxies[index]
-      if (index > 0) await sleep(1000)
-      try {
-        result = await runOnce(['--proxy', proxy, '--extractor-args', `youtube:player_client=web_safari,visionos;fetch_pot=always${index > 0 ? ';formats=duplicate' : ''}`])
-        markYtProxy(proxy, true)
-        log('YouTube lewat proksi egress berhasil')
-      } catch (error) {
-        markYtProxy(proxy, false)
-        remember(error)
+      let proxyOk = false
+      for (let variant = 0; variant < clientVariants.length && !result; variant += 1) {
+        if (proxyAttempts > 0) await sleep(1000)
+        proxyAttempts += 1
+        const dup = variant > 0 ? ';formats=duplicate' : ''
+        try {
+          result = await runOnce(['--proxy', proxy, '--extractor-args', `youtube:player_client=${clientVariants[variant]};fetch_pot=always${dup}`])
+          markYtProxy(proxy, true)
+          proxyOk = true
+          log(`YouTube lewat proksi egress berhasil (percobaan ${proxyAttempts})`)
+        } catch (error) {
+          remember(error)
+          log(`YouTube proksi percobaan ${proxyAttempts} gagal: ${String(error?.message || error).split('\n')[0].slice(0, 180)}`)
+        }
       }
+      if (!proxyOk) markYtProxy(proxy, false)
     }
     for (let attempt = 0; attempt < YT_CLIENT_SETS.length && !result; attempt += 1) {
       if (attempt > 0) await sleep(1500)
       try {
         result = await runOnce(['--extractor-args', `youtube:player_client=${YT_CLIENT_SETS[attempt]};fetch_pot=always${attempt > 0 ? ';formats=duplicate' : ''}`])
+        if (attempt > 0) log(`YouTube lewat koneksi langsung berhasil (client set ${attempt + 1})`)
       } catch (error) {
         remember(error)
       }
@@ -372,6 +417,31 @@ function friendlyError(message) {
   return 'Download gagal. Coba lagi beberapa saat.'
 }
 
+function sizeLabel(mbValue) {
+  const value = Number(mbValue)
+  if (!Number.isFinite(value) || value <= 0) return ''
+  if (value < 1) return `±${Math.round(value * 100) / 100} MB`
+  return `±${Math.round(value * 10) / 10} MB`
+}
+
+function sizesEst(item, height) {
+  const label = sizeLabel(item?.sizes?.[String(height)])
+  return label ? `\nPerkiraan ukuran: ${label}` : ''
+}
+
+function videoChoiceLabel(height, sizes) {
+  const est = sizes && sizes[String(height)]
+  const label = sizeLabel(est)
+  return label ? `${height}p · ${label}` : `${height}p`
+}
+
+function audioChoiceLabel(bitrate, durationSec) {
+  const duration = Number(durationSec)
+  const kbps = Number(bitrate)
+  if (!Number.isFinite(duration) || duration <= 0 || !Number.isFinite(kbps)) return `${bitrate} kbps`
+  return `${bitrate} kbps · ${sizeLabel((kbps * 1000 / 8) * duration / (1024 * 1024))}`
+}
+
 let queue = Promise.resolve()
 function enqueue(task) {
   queue = queue.then(task).catch((error) => log('job gagal:', error?.stack || error))
@@ -381,6 +451,7 @@ function enqueue(task) {
 async function processJob({ chatId, messageId, url, platform, kind, quality, fps, title }) {
   const edit = (text) => tg('editMessageText', { chat_id: chatId, message_id: messageId, text, disable_web_page_preview: true }).catch(() => {})
   const dir = join(TMP_ROOT, randomBytes(6).toString('hex'))
+  activeJobDirs.add(dir)
   try {
     rememberJob(chatId, { url, platform, kind, quality, fps, title })
     if (storageFull()) throw new Error('DISK_FULL')
@@ -419,6 +490,7 @@ async function processJob({ chatId, messageId, url, platform, kind, quality, fps
     setErrorMsg(chatId, messageId)
     await edit(`❌ ${friendlyError(String(error?.message || error))}\n\nKetik /retry untuk coba lagi.`)
   } finally {
+    activeJobDirs.delete(dir)
     rmSync(dir, { recursive: true, force: true })
   }
 }
@@ -453,6 +525,27 @@ function serviceState(name) {
   if (pid && pidAlive(pid)) return `✅ ${name}: RUN (pid ${pid})`
   return `❌ ${name}: STOP`
 }
+function youtubeProxyStatus(now = Date.now()) {
+  const lines = []
+  const all = loadYtProxies()
+  const cooling = all.filter((proxy) => (ytProxyCooldown.get(proxy) || 0) > now).length
+  lines.push(`🔀 Proksi YouTube: ${all.length} aktif, ${cooling} cooldown`)
+  try {
+    const mtime = statSync(YOUTUBE_PROXY_FILE).mtimeMs
+    lines.push(`   daftar diperbarui: ${new Date(mtime).toISOString().replace('T', ' ').slice(0, 16)} UTC`)
+  } catch { lines.push('   daftar proksi belum ada') }
+  try {
+    const lastSec = Number(readFileSync(LAST_PROXY_REFRESH_FILE, 'utf8').trim())
+    if (Number.isFinite(lastSec) && lastSec > 0) {
+      const elapsed = Math.max(0, Math.floor(now / 1000) - lastSec)
+      const nextMin = Math.max(0, Math.ceil((PROXY_REFRESH_INTERVAL_SEC - elapsed) / 60))
+      lines.push(`   refresh berikutnya: ± ${nextMin} menit lagi`)
+    } else lines.push('   refresh berikutnya: belum tercatat')
+  } catch { lines.push('   refresh berikutnya: belum tercatat') }
+  if (!all.length) lines.push('   ⚠️ Tidak ada proksi; YouTube pakai koneksi langsung (rawan bot-check).')
+  return lines
+}
+
 function buildStatus() {
   const now = new Date()
   const lines = [`📊 Status KinoSave — ${now.toISOString().replace('T', ' ').slice(0, 19)} UTC`, '']
@@ -478,6 +571,8 @@ function buildStatus() {
       lines.push(pct >= 90 ? '   ⚠️ Pemakaian memori tinggi!' : '   ✅ Memori aman')
     } else lines.push('', '🧠 Memori: cgroup tidak terdeteksi')
   } catch { lines.push('', '🧠 Memori: gagal dibaca') }
+
+  lines.push('', ...youtubeProxyStatus(now.getTime()))
 
   try {
     const up = Math.floor(Number(readFileSync('/proc/uptime', 'utf8').split(' ')[0]))
@@ -562,6 +657,8 @@ async function handleLink(chatId, link, mode) {
   let title = link.platform
   let resolutions = mode === 'audio' ? AUDIO_BITRATES : (link.platform === 'YouTube' ? YT_FALLBACK_RES : IG_TT_RES)
   let fpsList = FPS_DEFAULT
+  let sizes = null
+  let duration = null
   try {
     const info = await fetchMediaInfo(link.url)
     if (info.title) title = info.title
@@ -570,6 +667,9 @@ async function handleLink(chatId, link, mode) {
       const detected = info.fps.map((v) => Number(v)).filter((v) => [24, 25, 30, 48, 50, 60].includes(v))
       if (detected.length) fpsList = detected
     }
+    if (info.sizes && typeof info.sizes === 'object') sizes = info.sizes
+    const d = Number(info.duration)
+    if (Number.isFinite(d) && d > 0) duration = d
   } catch (error) {
     log('info gagal:', error?.message || error)
   }
@@ -582,26 +682,30 @@ async function handleLink(chatId, link, mode) {
     title: safeTitle(title),
     resolutions,
     fpsList: fpsList.length ? fpsList : FPS_DEFAULT,
+    sizes,
+    duration,
     createdAt: Date.now(),
   })
 
+  const durationLine = duration ? `⏱️ Durasi: ${Math.floor(duration / 60)}:${String(Math.round(duration % 60)).padStart(2, '0')}\n` : ''
   if (mode === 'audio') {
-    const buttons = chunkButtons(AUDIO_BITRATES.map((b) => ({ text: `${b} kbps`, callback_data: `kdl|audio|${token}|${b}` })), 3)
+    const buttons = chunkButtons(AUDIO_BITRATES.map((b) => ({ text: audioChoiceLabel(b, duration), callback_data: `kdl|audio|${token}|${b}` })), 3)
     buttons.push([{ text: '❌ Batal', callback_data: 'kdl|cancel' }])
     await tg('sendMessage', {
       chat_id: chatId,
-      text: `🎵 ${link.platform}\n${safeTitle(title)}\n\nPilih kualitas audio:`,
+      text: `🎵 ${link.platform}\n${safeTitle(title)}\n${durationLine}Format: MP3\n\nPilih kualitas audio:`,
       disable_web_page_preview: true,
       reply_markup: { inline_keyboard: buttons },
     })
     return
   }
 
-  const resButtons = chunkButtons(resolutions.map((h) => ({ text: `${h}p`, callback_data: `kdl|res|${token}|${h}` })), 3)
+  const resButtons = chunkButtons(resolutions.map((h) => ({ text: videoChoiceLabel(h, sizes), callback_data: `kdl|res|${token}|${h}` })), 3)
   resButtons.push([{ text: '❌ Batal', callback_data: 'kdl|cancel' }])
+  const estimateNote = sizes && Object.keys(sizes).length ? '\nPerkiraan ukuran di tombol.' : ''
   await tg('sendMessage', {
     chat_id: chatId,
-    text: `🎞️ ${link.platform}\n${safeTitle(title)}\n\nPilih resolusi:`,
+    text: `🎞️ ${link.platform}\n${safeTitle(title)}\n${durationLine}Format: MP4 (H.264/AAC)${estimateNote}\n\nPilih resolusi:`,
     disable_web_page_preview: true,
     reply_markup: { inline_keyboard: resButtons },
   })
@@ -731,9 +835,10 @@ async function handleCallback(query) {
     const fpsList = item.fpsList && item.fpsList.length ? item.fpsList : FPS_DEFAULT
     const buttons = chunkButtons(fpsList.map((f) => ({ text: `${f} fps`, callback_data: `kdl|fps|${token}|${f}` })), 3)
     buttons.push([{ text: '❌ Batal', callback_data: 'kdl|cancel' }])
+    const estLine = sizesEst(item, height)
     await tg('sendMessage', {
       chat_id: chatId,
-      text: `🎞️ ${item.platform} — ${item.title}\n\nPilih FPS:`,
+      text: `🎞️ ${item.platform} — ${item.title}\nFormat: MP4 (H.264/AAC)${estLine}\n\nPilih FPS:`,
       disable_web_page_preview: true,
       reply_markup: { inline_keyboard: buttons },
     })
@@ -778,10 +883,17 @@ async function handleUpdate(update) {
 }
 
 async function main() {
+  if (!TOKEN) { console.error('TELEGRAM_BOT_TOKEN belum diisi'); process.exit(1) }
   mkdirSync(RUN_DIR, { recursive: true })
   if (!(await acquireLock('bot'))) process.exit(0)
   mkdirSync(TMP_ROOT, { recursive: true })
   for (const name of readdirSync(TMP_ROOT)) rmSync(join(TMP_ROOT, name), { recursive: true, force: true })
+  if (pruneLastJobs()) saveLastJobs()
+  setInterval(() => {
+    const removed = pruneBotTemp()
+    if (removed > 0) log(`bersih-bersih temp bot: ${removed} folder lama dihapus`)
+    if (pruneLastJobs()) saveLastJobs()
+  }, 30 * 60 * 1000).unref()
   const me = await tg('getMe').catch(() => null)
   log(`bot mulai @${me?.username || '?'}; chat diizinkan: ${[...ALLOWED_CHATS].join(', ') || '(kosong!)'}; data ${mb(storageUsedBytes())} MB / ${(STORAGE_LIMIT_BYTES / (1024 * 1024 * 1024)).toFixed(1)} GB`)
   let offset = 0
@@ -821,12 +933,23 @@ async function main() {
   }
 }
 
-if (process.argv[2] === '--status') { console.log(buildStatus()); process.exit(0) }
-if (process.argv[2] === '--selftest') {
-  const samples = ['https://youtu.be/dQw4w9WgXcQ', 'https://www.tiktok.com/@x/video/123', 'https://www.instagram.com/reel/abc/']
-  for (const s of samples) console.log(s, '->', JSON.stringify(detectPlatform(s)))
-  process.exit(0)
+export {
+  detectPlatform, extractLink, friendlyError, safeTitle, parseDownloadCommand,
+  loadYtProxies, pickYtProxies, markYtProxy, resetYtProxyCooldown,
+  rememberJob, setErrorMsg, lastJobs, saveLastJobs, pruneLastJobs, pruneBotTemp,
+  sizeLabel, videoChoiceLabel, audioChoiceLabel, sizesEst, youtubeProxyStatus, buildStatus,
 }
 
-process.on('unhandledRejection', (error) => log('unhandledRejection:', error?.stack || error))
-main().catch((error) => { log('fatal:', error?.stack || error); process.exit(1) })
+function resetYtProxyCooldown() { ytProxyCooldown.clear() }
+
+const isMain = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(process.argv[1]).href
+if (isMain) {
+  if (process.argv[2] === '--status') { console.log(buildStatus()); process.exit(0) }
+  if (process.argv[2] === '--selftest') {
+    const samples = ['https://youtu.be/dQw4w9WgXcQ', 'https://www.tiktok.com/@x/video/123', 'https://www.instagram.com/reel/abc/']
+    for (const s of samples) console.log(s, '->', JSON.stringify(detectPlatform(s)))
+    process.exit(0)
+  }
+  process.on('unhandledRejection', (error) => log('unhandledRejection:', error?.stack || error))
+  main().catch((error) => { log('fatal:', error?.stack || error); process.exit(1) })
+}

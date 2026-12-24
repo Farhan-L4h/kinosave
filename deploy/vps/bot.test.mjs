@@ -1,0 +1,121 @@
+// Tes unit jalur kritis bot KinoSave (tanpa jaringan, tanpa Telegram).
+// Jalankan: node --test deploy/vps/bot.test.mjs
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, mkdirSync, writeFileSync, utimesSync, existsSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+const work = mkdtempSync(join(tmpdir(), 'kinosave-bot-test-'))
+const runDir = join(work, 'run')
+const tmpRoot = join(work, 'tmp')
+const logDir = join(work, 'log')
+mkdirSync(runDir, { recursive: true })
+mkdirSync(tmpRoot, { recursive: true })
+mkdirSync(logDir, { recursive: true })
+const proxyFile = join(work, 'youtube-proxies.txt')
+writeFileSync(proxyFile, '# tes\nhttp://10.0.0.1:8080\nhttp://10.0.0.2:8080\nhttp://10.0.0.3:8080\n')
+const refreshFile = join(work, 'last-proxy-refresh')
+const nowSec = Math.floor(Date.now() / 1000)
+writeFileSync(refreshFile, String(nowSec - 600))
+
+process.env.RUN_DIR = runDir
+process.env.BOT_TMP_DIR = tmpRoot
+process.env.LOG_DIR = logDir
+process.env.YOUTUBE_PROXY_FILE = proxyFile
+process.env.LAST_PROXY_REFRESH_FILE = refreshFile
+process.env.PROXY_REFRESH_INTERVAL = '3600'
+process.env.TELEGRAM_BOT_TOKEN = '123:test'
+process.env.TELEGRAM_ALLOWED_CHATS = '1'
+
+const bot = await import('./bot.mjs')
+
+test.after(() => rmSync(work, { recursive: true, force: true }))
+
+test('detectPlatform mengenali YouTube, TikTok, Instagram dan menolak host lain', () => {
+  assert.equal(bot.detectPlatform('https://youtu.be/abc')?.platform, 'YouTube')
+  assert.equal(bot.detectPlatform('https://www.youtube.com/watch?v=abc')?.platform, 'YouTube')
+  assert.equal(bot.detectPlatform('https://vt.tiktok.com/xyz/')?.platform, 'TikTok')
+  assert.equal(bot.detectPlatform('https://www.instagram.com/reel/abc/')?.platform, 'Instagram')
+  assert.equal(bot.detectPlatform('https://example.com/video'), null)
+  assert.equal(bot.detectPlatform('http://youtu.be/abc')?.platform, 'YouTube')
+})
+
+test('extractLink mengambil link dari teks', () => {
+  const link = bot.extractLink('cek ini https://www.youtube.com/watch?v=Ws_R9j2wfig.')
+  assert.equal(link?.platform, 'YouTube')
+  assert.equal(bot.extractLink('tidak ada link'), null)
+})
+
+test('friendlyError memetakan error penting ke pesan ramah', () => {
+  assert.match(bot.friendlyError('ERROR: Sign in to confirm you are not a bot'), /verifikasi bot/)
+  assert.match(bot.friendlyError('ENOSPC: no space left on device'), /Ruang disk server sedang penuh/)
+  assert.match(bot.friendlyError('TIMEOUT: proses terlalu lama'), /terlalu lama/)
+  assert.match(bot.friendlyError('DISK_FULL'), /hampir penuh/)
+  assert.match(bot.friendlyError('Requested format is not available'), /Format tidak tersedia/)
+  assert.match(bot.friendlyError('something odd'), /Download gagal/)
+})
+
+test('rememberJob mempertahankan errorMsgId, setErrorMsg mengisi dan mengosongkan', () => {
+  for (const key of Object.keys(bot.lastJobs)) delete bot.lastJobs[key]
+  bot.rememberJob('42', { url: 'https://youtu.be/a', platform: 'YouTube', kind: 'video', quality: '720', fps: 60, title: 'A' })
+  bot.setErrorMsg('42', 252)
+  assert.equal(bot.lastJobs['42'].errorMsgId, 252)
+  // Job diulang: errorMsgId lama tidak boleh hilang.
+  bot.rememberJob('42', { url: 'https://youtu.be/a', platform: 'YouTube', kind: 'video', quality: '720', fps: 60, title: 'A' })
+  assert.equal(bot.lastJobs['42'].errorMsgId, 252)
+  bot.setErrorMsg('42', null)
+  assert.equal(bot.lastJobs['42'].errorMsgId, null)
+  const saved = JSON.parse(readFileSync(join(runDir, 'bot-last-jobs.json'), 'utf8'))
+  assert.equal(saved['42'].errorMsgId, null)
+})
+
+test('pruneLastJobs menghapus job lebih tua dari 7 hari', () => {
+  for (const key of Object.keys(bot.lastJobs)) delete bot.lastJobs[key]
+  const now = Date.now()
+  bot.lastJobs['1'] = { url: 'https://youtu.be/a', at: now - 8 * 24 * 3600 * 1000 }
+  bot.lastJobs['2'] = { url: 'https://youtu.be/b', at: now - 1000 }
+  assert.equal(bot.pruneLastJobs(now), true)
+  assert.equal(bot.lastJobs['1'], undefined)
+  assert.ok(bot.lastJobs['2'])
+})
+
+test('pickYtProxies memilih proksi aktif dan markYtProxy mengatur cooldown/urutan', () => {
+  bot.resetYtProxyCooldown()
+  assert.deepEqual(bot.loadYtProxies(), ['http://10.0.0.1:8080', 'http://10.0.0.2:8080', 'http://10.0.0.3:8080'])
+  const picked = bot.pickYtProxies()
+  assert.equal(picked.length, 3)
+  bot.markYtProxy('http://10.0.0.2:8080', true)
+  assert.equal(bot.loadYtProxies()[0], 'http://10.0.0.2:8080')
+  bot.markYtProxy('http://10.0.0.1:8080', false)
+  const afterCooldown = bot.pickYtProxies()
+  assert.ok(!afterCooldown.includes('http://10.0.0.1:8080'))
+  bot.markYtProxy('http://10.0.0.1:8080', true)
+  assert.equal(bot.loadYtProxies()[0], 'http://10.0.0.1:8080')
+})
+
+test('pruneBotTemp hanya menghapus folder lama dan mempertahankan folder baru', () => {
+  const oldDir = join(tmpRoot, 'old')
+  const newDir = join(tmpRoot, 'new')
+  mkdirSync(oldDir, { recursive: true })
+  mkdirSync(newDir, { recursive: true })
+  writeFileSync(join(oldDir, 'f.txt'), 'x')
+  writeFileSync(join(newDir, 'f.txt'), 'x')
+  const oldTime = new Date(Date.now() - 5 * 3600 * 1000)
+  utimesSync(oldDir, oldTime, oldTime)
+  const removed = bot.pruneBotTemp()
+  assert.equal(removed, 1)
+  assert.equal(existsSync(oldDir), false)
+  assert.equal(existsSync(newDir), true)
+})
+
+test('label pilihan resolusi/audio dan status proksi', () => {
+  assert.equal(bot.videoChoiceLabel('720', { '720': 1.34 }), '720p · ±1.3 MB')
+  assert.equal(bot.videoChoiceLabel('720', null), '720p')
+  assert.equal(bot.audioChoiceLabel('128', 60), '128 kbps · ±0.92 MB')
+  assert.equal(bot.sizesEst({ sizes: { '720': 1.34 } }, '720'), '\nPerkiraan ukuran: ±1.3 MB')
+  const lines = bot.youtubeProxyStatus().join('\n')
+  assert.match(lines, /Proksi YouTube: 3 aktif, 0 cooldown/)
+  assert.match(lines, /refresh berikutnya: ± 50 menit lagi/)
+  assert.doesNotMatch(lines, /Tidak ada proksi/)
+})
