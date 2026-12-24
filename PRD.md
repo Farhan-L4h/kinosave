@@ -6,9 +6,9 @@
 
 | Field | Nilai |
 | --- | --- |
-| Versi dokumen | 1.5.1 |
+| Versi dokumen | 1.5.2 |
 | Tanggal | 2026-12-24 |
-| Catatan | v1.5.1: fallback proksi egress YouTube terverifikasi (tanpa ganti cookies) untuk web, API, dan bot; refresh otomatis tiap 1 jam. |
+| Catatan | v1.5.2: `/retry` menghapus pesan error lama di chat otomatis setelah unduhan berhasil. |
 | Owner | Farhan (kinosave.han06.web.id) |
 | Status | Dipakai (v0.1.0 ter-install di Windows) |
 | Repo | `github.com/Farhan-L4h/kinosave` |
@@ -547,6 +547,12 @@ cookies di-dedupe 24 jam. Restart manual lewat `kinosave-ctl restart` /
 - Alert cookies YouTube di-dedupe 24 jam. Restart lewat `kinosave-ctl restart`/`restart-api` ditandai manual sehingga tidak memicu alert restart layanan.
 - **Cleanup**: laporan harian ke Telegram berisi ukuran downloads, temp bot, log, total `/opt/kinosave`, dan disk bebas.
 - **Autostart & terminal**: hook `/etc/profile.d/kinosave-autostart.sh` + `/etc/bash.bashrc` (VPS tanpa systemd), `kinosave-term` (tmux) untuk sesi persisten, dan `kinosave-ctl restart-api`.
+
+### Update v1.5.2 — `/retry` hapus pesan error lama otomatis
+
+- **Masalah**: setelah `/retry` berhasil, pesan error lama tetap ada di chat dan harus dihapus manual.
+- **Solusi**: bot menyimpan `errorMsgId` pesan error per chat di `/run/kinosave/bot-last-jobs.json` (dipertahankan saat job diulang). Saat job berhasil, bot memanggil `deleteMessage` untuk pesan error lama itu (bila berbeda dari pesan status), lalu mengosongkan `errorMsgId`.
+- **Uji**: proksi dikosongkan sementara → `Ws_R9j2wfig` 720p/60fps gagal bot-check (error tersimpan, `errorMsgId: 252`) → proksi dipulihkan → `/retry` sukses 11:09Z (video 0:18, 1.3 MB terkirim) → pesan error 18:04 hilang otomatis dari chat; `/var/tmp/kinosave-bot` kosong.
 
 ### Update v1.5.1 — proksi egress YouTube (tanpa ganti cookies)
 

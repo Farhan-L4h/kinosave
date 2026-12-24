@@ -164,16 +164,28 @@ function loadLastJobs() {
 }
 const lastJobs = loadLastJobs()
 
-function rememberJob(chatId, job) {
-  const now = Date.now()
-  lastJobs[String(chatId)] = { ...job, title: safeTitle(job.title), at: now }
-  for (const [key, item] of Object.entries(lastJobs)) {
-    if (!item || now - Number(item.at || 0) > 7 * 24 * 3600 * 1000) delete lastJobs[key]
-  }
+function saveLastJobs() {
   try {
     mkdirSync(RUN_DIR, { recursive: true })
     writeFileSync(LAST_JOB_FILE, JSON.stringify(lastJobs))
   } catch {}
+}
+
+function rememberJob(chatId, job) {
+  const now = Date.now()
+  const prev = lastJobs[String(chatId)]
+  lastJobs[String(chatId)] = { ...job, title: safeTitle(job.title), at: now, errorMsgId: prev?.errorMsgId ?? null }
+  for (const [key, item] of Object.entries(lastJobs)) {
+    if (!item || now - Number(item.at || 0) > 7 * 24 * 3600 * 1000) delete lastJobs[key]
+  }
+  saveLastJobs()
+}
+
+function setErrorMsg(chatId, messageId) {
+  const key = String(chatId)
+  if (!lastJobs[key]) return
+  lastJobs[key].errorMsgId = messageId || null
+  saveLastJobs()
 }
 
 // Lock lewat abstract socket Linux: tetap bekerja saat disk penuh (tidak butuh tulis file).
@@ -396,9 +408,15 @@ async function processJob({ chatId, messageId, url, platform, kind, quality, fps
       await tg('sendVideo', form, 600000)
     }
     await tg('deleteMessage', { chat_id: chatId, message_id: messageId }).catch(() => {})
+    const oldErrorId = lastJobs[String(chatId)]?.errorMsgId
+    if (oldErrorId && oldErrorId !== messageId) {
+      await tg('deleteMessage', { chat_id: chatId, message_id: oldErrorId }).catch(() => {})
+    }
+    setErrorMsg(chatId, null)
     log(`selesai ${platform} ${kind}/${quality} ${mb(size)}MB dalam ${Math.round((Date.now() - startedAt) / 1000)}s`)
   } catch (error) {
     log('job error:', error?.stack || error)
+    setErrorMsg(chatId, messageId)
     await edit(`❌ ${friendlyError(String(error?.message || error))}\n\nKetik /retry untuk coba lagi.`)
   } finally {
     rmSync(dir, { recursive: true, force: true })

@@ -347,6 +347,16 @@ YouTube account cookies are no longer valid` (sesi cookies sudah dirotasi).
 Ekspor ulang cookies dari jendela privat baru (lihat aturan Cookies YouTube)
 agar unduhan YouTube stabil.
 
+### `/retry` menghapus pesan error lama (v1.5.2)
+
+Saat job gagal, ID pesan error disimpan di `/run/kinosave/bot-last-jobs.json`
+(`errorMsgId`) untuk chat itu. Saat job berikutnya (termasuk `/retry`) berhasil,
+bot menghapus pesan error lama itu otomatis sebelum mencatat selesai. ID pesan
+error dipertahankan saat job diulang sehingga tidak hilang sebelum sukses. Uji:
+proksi dikosongkan sementara → `Ws_R9j2wfig` 720p/60fps gagal (error tampil) →
+proksi dipulihkan → `/retry` sukses (video 1.3 MB terkirim) → pesan error lama
+hilang dari chat tanpa hapus manual.
+
 ### YouTube tanpa cookies — proksi egress (v1.5.1)
 
 IP VPS Altare (`172.241.7.163`) masih sering kena bot-check YouTube walau PO
