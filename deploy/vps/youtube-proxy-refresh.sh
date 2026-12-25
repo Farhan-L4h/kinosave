@@ -10,9 +10,13 @@ TMP_ROOT="${TMPDIR:-/opt/kinosave/tmp}"
 WORK="$TMP_ROOT/yt-proxy-refresh"
 LOG="${PROXY_REFRESH_LOG:-/var/log/kinosave/proxy-refresh.log}"
 TEST_URL="${PROXY_TEST_URL:-https://www.youtube.com/watch?v=Ws_R9j2wfig}"
-MAX_CANDIDATES="${PROXY_MAX_CANDIDATES:-1600}"
-PARALLEL_CHECK="${PARALLEL_CHECK:-70}"
-PARALLEL_VALIDATE="${PARALLEL_VALIDATE:-6}"
+MAX_CANDIDATES="${PROXY_MAX_CANDIDATES:-3000}"
+PARALLEL_CHECK="${PARALLEL_CHECK:-100}"
+PARALLEL_VALIDATE="${PARALLEL_VALIDATE:-8}"
+VALIDATE_TIMEOUT="${VALIDATE_TIMEOUT:-40}"
+VALIDATE_DEADLINE="${VALIDATE_DEADLINE:-900}"
+# Berhenti lebih awal bila sudah cukup proksi valid terkumpul.
+TARGET_VALID="${PROXY_TARGET_VALID:-6}"
 LOCK=/dev/shm/kinosave-proxy-refresh.lock
 
 exec 9>>"$LOCK" 2>/dev/null || exit 0
@@ -87,7 +91,7 @@ code=$(curl -x "$p" -s -m 6 -o /dev/null -w '%{http_code}' "https://www.youtube.
 SH
 chmod +x "$WORK/quick.sh"
 mkdir -p "$WORK/yt-tmp"
-timeout 300 xargs -P "$PARALLEL_CHECK" -n 1 "$WORK/quick.sh" < "$WORK/candidates.txt" > "$WORK/alive.txt" 2>/dev/null || true
+timeout 360 xargs -P "$PARALLEL_CHECK" -n 1 "$WORK/quick.sh" < "$WORK/candidates.txt" > "$WORK/alive.txt" 2>/dev/null || true
 alive=$(wc -l < "$WORK/alive.txt" 2>/dev/null || echo 0)
 log "lolos cek koneksi: $alive proksi"
 
@@ -99,11 +103,16 @@ fi
 cat > "$WORK/validate.sh" <<SH
 #!/bin/bash
 p="\$1"
-out=\$(TMPDIR="$WORK/yt-tmp" timeout 45 /usr/local/bin/yt-dlp --proxy "\$p" --js-runtimes node --no-playlist --simulate --socket-timeout 12 --retries 0 --extractor-retries 0 --print "PASS %(height)s|%(format_id)s" --extractor-args "youtube:player_client=web_safari,visionos;fetch_pot=always" -f "bestvideo[height<=720]+bestaudio/best[height<=720]/best" "$TEST_URL" 2>/dev/null)
-if echo "\$out" | grep -q '^PASS '; then echo "\$p"; fi
+# Hentikan lebih awal bila target proksi valid sudah tercapai.
+count=\$(wc -l < "$WORK/working.txt" 2>/dev/null || echo 0)
+[ "\${count:-0}" -ge "$TARGET_VALID" ] && exit 0
+out=\$(TMPDIR="$WORK/yt-tmp" timeout $VALIDATE_TIMEOUT /usr/local/bin/yt-dlp --proxy "\$p" --js-runtimes node --no-playlist --simulate --socket-timeout 10 --retries 0 --extractor-retries 0 --print "PASS %(height)s|%(format_id)s" --extractor-args "youtube:player_client=web_safari,visionos;fetch_pot=always" -f "bestvideo[height<=720]+bestaudio/best[height<=720]/best" "$TEST_URL" 2>/dev/null)
+if echo "\$out" | grep -q '^PASS '; then
+  ( flock 8; echo "\$p" >> "$WORK/working.txt" ) 8>>"$WORK/working.lock"
+fi
 SH
 chmod +x "$WORK/validate.sh"
-timeout 540 xargs -P "$PARALLEL_VALIDATE" -n 1 "$WORK/validate.sh" < "$WORK/alive.txt" > "$WORK/working.txt" 2>/dev/null || true
+timeout "$VALIDATE_DEADLINE" xargs -P "$PARALLEL_VALIDATE" -n 1 "$WORK/validate.sh" < "$WORK/alive.txt" > /dev/null 2>&1 || true
 sort -u "$WORK/working.txt" -o "$WORK/working.txt" 2>/dev/null || true
 valid=$(wc -l < "$WORK/working.txt" 2>/dev/null || echo 0)
 log "lolos validasi yt-dlp: $valid proksi"

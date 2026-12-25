@@ -6,9 +6,9 @@
 
 | Field | Nilai |
 | --- | --- |
-| Versi dokumen | 1.7.0 |
+| Versi dokumen | 1.7.1 |
 | Tanggal | 2026-12-25 |
-| Catatan | v1.7.0: hardening operasional (cookie Facebook, guard kuota, antrean/batas chat, riwayat health check, skor proksi, PWA share target, batch link, update yt-dlp otomatis + rollback, backup terenkripsi). |
+| Catatan | v1.7.1: metadata YouTube cepat (race paralel proksi/langsung, cache, batas waktu ketat, error 503 lolos Cloudflare, PO token langsung, refresh proksi lebih agresif). v1.7.0: hardening operasional (cookie Facebook, guard kuota, antrean/batas chat, riwayat health check, skor proksi, PWA share target, batch link, update yt-dlp otomatis + rollback, backup terenkripsi). |
 | Owner | Farhan (kinosave.han06.web.id) |
 | Status | Dipakai (v0.1.0 ter-install di Windows) |
 | Repo | `github.com/Farhan-L4h/kinosave` |
@@ -547,6 +547,15 @@ cookies di-dedupe 24 jam. Restart manual lewat `kinosave-ctl restart` /
 - Alert cookies YouTube di-dedupe 24 jam. Restart lewat `kinosave-ctl restart`/`restart-api` ditandai manual sehingga tidak memicu alert restart layanan.
 - **Cleanup**: laporan harian ke Telegram berisi ukuran downloads, temp bot, log, total `/opt/kinosave`, dan disk bebas.
 - **Autostart & terminal**: hook `/etc/profile.d/kinosave-autostart.sh` + `/etc/bash.bashrc` (VPS tanpa systemd), `kinosave-term` (tmux) untuk sesi persisten, dan `kinosave-ctl restart-api`.
+
+### Update v1.7.1 — metadata YouTube cepat
+
+- **Masalah**: `/api/info` YouTube lewat Vercel selalu gagal "Provider terlalu lama merespons." setelah 60 dtk. Penyebab: provider mencoba proksi publik berurutan tanpa timeout per percobaan lalu 4 percobaan langsung (masing-masing dengan PO token), total >60 dtk; Cloudflare juga mengganti respons 502/504 origin dengan halaman error sehingga JSON hilang.
+- **Race paralel provider (`server.mjs`)**: `/api/info` YouTube menjalankan 3 proksi publik teratas + 2 percobaan langsung (`web_safari,visionos` dan `tv_embedded`, semua `fetch_pot=always`) secara paralel dengan `--socket-timeout 10 --retries 0 --extractor-retries 0`. Yang tercepat berhasil dipakai; proses lain dimatikan (SIGTERM, lalu SIGKILL setelah 1,5 dtk). Timeout proksi 25 dtk, langsung 10 dtk, batas total 30 dtk. Cache metadata 10 menit (maks 200 URL) dan penggabungan permintaan bersamaan untuk URL yang sama. Cooldown proksi gagal 5 → 2 menit.
+- **Cloudflare**: status error umum provider di `/api/info` dan `/api/download` diubah dari 502 ke 503 agar body JSON tidak diganti halaman error Cloudflare (4xx dan 503 lolos).
+- **PO token**: plugin bgutil HTTP provider diubah mengirim `'proxy': None`, sehingga BotGuard/GenerateIT dibuat lewat koneksi langsung VPS, bukan lewat proksi publik yang sering timeout.
+- **Refresh proksi**: `deploy/vps/youtube-proxy-refresh.sh` kini 3000 kandidat, cek koneksi paralel 100, validasi paralel 8 (timeout 40 dtk), batas 900 dtk, berhenti lebih awal saat 6 valid (`PROXY_TARGET_VALID`); watchdog refresh tiap 20 menit saat daftar valid < 4 (`PROXY_REFRESH_LOW_INTERVAL`, `PROXY_REFRESH_LOW_COUNT`).
+- **Uji 2026-12-25**: `/api/info` YouTube mengembalikan JSON 503 (BOT_CHECK/PROVIDER_TIMEOUT/DOWNLOAD_FAILED) dalam ~23-30 dtk (bukan 60 dtk); Facebook tetap 200 (~1-5 dtk). YouTube 200 belum terverifikasi: IP VPS kena bot-check langsung dan refresh proksi publik hanya meloloskan 0-1 proksi dari ~140 kandidat hidup (proksi publik cepat mati/kena 429). Perlu cookies YouTube baru atau proksi stabil untuk pemulihan penuh.
 
 ### Update v1.7.0 — hardening operasional
 

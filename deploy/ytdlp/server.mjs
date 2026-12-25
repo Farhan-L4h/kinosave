@@ -192,7 +192,7 @@ const youtubeExtractorArgs = (clients, { duplicate = false } = {}) =>
 
 const YOUTUBE_PROXY_RE = /^(https?|socks5h?):\/\/[^\s]+$/i
 const YOUTUBE_PROXY_MAX_ATTEMPTS = 4
-const YOUTUBE_PROXY_COOLDOWN_MS = 5 * 60 * 1000
+const YOUTUBE_PROXY_COOLDOWN_MS = 2 * 60 * 1000
 let youtubeProxyList = []
 let youtubeProxyMtime = -1
 let youtubeStableList = []
@@ -291,12 +291,100 @@ function markYoutubeProxy(proxy, ok, ms = 0) {
   }
 }
 
+// Metadata YouTube: beberapa percobaan berjalan paralel (proksi publik terbaik +
+// koneksi langsung) dan hasil tercepat yang dipakai, sehingga /api/info tetap
+// cepat walau proksi publik lambat atau IP VPS kena bot-check.
+const YOUTUBE_INFO_ATTEMPT_TIMEOUT_MS = Number(process.env.YOUTUBE_INFO_ATTEMPT_TIMEOUT_MS || 25_000)
+// Koneksi langsung ke YouTube gagal bot-check lebih cepat; jangan tahan respons lama.
+const YOUTUBE_INFO_DIRECT_TIMEOUT_MS = Number(process.env.YOUTUBE_INFO_DIRECT_TIMEOUT_MS || 10_000)
+const YOUTUBE_INFO_DEADLINE_MS = Number(process.env.YOUTUBE_INFO_DEADLINE_MS || 30_000)
+const INFO_CACHE_TTL_MS = Number(process.env.INFO_CACHE_TTL_MS || 10 * 60 * 1000)
+const INFO_CACHE_MAX = 200
+const infoCache = new Map()
+const infoInFlight = new Map()
+
+function readInfoCache(url) {
+  const entry = infoCache.get(url)
+  if (!entry) return null
+  if (entry.expiresAt <= Date.now()) {
+    infoCache.delete(url)
+    return null
+  }
+  return entry.data
+}
+
+function writeInfoCache(url, data) {
+  if (infoCache.has(url)) infoCache.delete(url)
+  infoCache.set(url, { data, expiresAt: Date.now() + INFO_CACHE_TTL_MS })
+  while (infoCache.size > INFO_CACHE_MAX) {
+    const oldest = infoCache.keys().next().value
+    if (oldest === undefined) break
+    infoCache.delete(oldest)
+  }
+}
+
+async function runYoutubeInfoFast(url) {
+  const baseArgs = [
+    '--js-runtimes', 'node',
+    '--dump-single-json', '--skip-download', '--no-playlist',
+    '--socket-timeout', '10', '--retries', '0', '--extractor-retries', '0',
+  ]
+  const plans = []
+  for (const proxy of pickYoutubeProxies().slice(0, 3)) {
+    plans.push({
+      label: 'proksi publik',
+      proxy,
+      args: ['--proxy', proxy, '--extractor-args', youtubeExtractorArgs('web_safari,visionos')],
+    })
+  }
+  plans.push({ label: 'langsung web_safari', args: ['--extractor-args', youtubeExtractorArgs('web_safari,visionos')] })
+  plans.push({ label: 'langsung tv_embedded', args: ['--extractor-args', youtubeExtractorArgs('tv_embedded')] })
+  return await new Promise((resolve, reject) => {
+    let done = false
+    let pending = plans.length
+    let lastError = null
+    const kills = []
+    const deadline = setTimeout(() => finish(reject, lastError || new Error('Informasi YouTube terlalu lama dimuat.')), YOUTUBE_INFO_DEADLINE_MS)
+    function finish(fn, value) {
+      if (done) return
+      done = true
+      clearTimeout(deadline)
+      for (const kill of kills) kill()
+      fn(value)
+    }
+    for (const plan of plans) {
+      const startedAt = Date.now()
+      logLine(`yt-dlp YouTube info: mulai ${plan.label}${plan.proxy ? ` (${maskProxy(plan.proxy)})` : ''}.`)
+      runCommand('yt-dlp', [...baseArgs, ...plan.args, url], {
+        timeoutMs: plan.proxy ? YOUTUBE_INFO_ATTEMPT_TIMEOUT_MS : YOUTUBE_INFO_DIRECT_TIMEOUT_MS,
+        register: (kill) => kills.push(kill),
+      }).then((output) => {
+        let parsed
+        try { parsed = JSON.parse(output) } catch { throw new Error('Output metadata YouTube tidak valid.') }
+        if (!parsed || typeof parsed !== 'object') throw new Error('Output metadata YouTube kosong.')
+        if (plan.proxy) markYoutubeProxy(plan.proxy, true, Date.now() - startedAt)
+        logLine(`yt-dlp YouTube info: berhasil via ${plan.label} dalam ${Date.now() - startedAt} ms.`)
+        finish(resolve, output)
+      }).catch((error) => {
+        if (done) return
+        if (plan.proxy) markYoutubeProxy(plan.proxy, false, Date.now() - startedAt)
+        lastError = error
+        pending -= 1
+        if (pending <= 0) finish(reject, error)
+      })
+    }
+  })
+}
+
 const SPACE_ERROR_RE = /no space left on device|enospc|errno 28|could not create temporary directory|failed to extract/i
 
 function classifyError(raw) {
   const message = String(raw || '')
   if (SPACE_ERROR_RE.test(message)) {
     return { code: 'SERVER_STORAGE', error: 'Ruang disk server sedang penuh. Coba lagi beberapa saat.' }
+  }
+  if (/timed out after \d|terlalu lama dimuat/i.test(message)) {
+    return { code: 'PROVIDER_TIMEOUT', error: 'Platform terlalu lama merespons. Coba lagi beberapa saat.' }
   }
   if (/ip address is blocked|blocked from accessing this (?:post|video)/i.test(message)) {
     return { code: 'IP_BLOCKED', error: 'Platform memblokir server ini untuk post tersebut. Coba pakai link lain.' }
@@ -372,11 +460,38 @@ function readBody(request) {
   })
 }
 
-function runCommand(command, args, { onStdout } = {}) {
+function runCommand(command, args, { onStdout, timeoutMs, register } = {}) {
   return new Promise((resolve, reject) => {
     const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'] })
     let output = ''
     let error = ''
+    let settled = false
+    let timedOut = false
+    let timer = null
+    const settle = (fn, value) => {
+      if (settled) return
+      settled = true
+      if (timer) clearTimeout(timer)
+      fn(value)
+    }
+    // SIGTERM dulu agar yt-dlp (PyInstaller) sempat membersihkan folder temp,
+    // lalu SIGKILL bila masih hidup.
+    const kill = () => {
+      if (settled) return
+      try { child.kill('SIGTERM') } catch {}
+      const force = setTimeout(() => {
+        if (settled) return
+        try { child.kill('SIGKILL') } catch {}
+      }, 1500)
+      if (force.unref) force.unref()
+    }
+    if (register) register(kill)
+    if (timeoutMs && timeoutMs > 0) {
+      timer = setTimeout(() => {
+        timedOut = true
+        kill()
+      }, timeoutMs)
+    }
     child.stdout.on('data', (chunk) => {
       const text = chunk.toString()
       output += text
@@ -385,8 +500,12 @@ function runCommand(command, args, { onStdout } = {}) {
       }
     })
     child.stderr.on('data', (chunk) => { error += chunk.toString() })
-    child.on('error', reject)
-    child.on('close', (code) => code === 0 ? resolve(output) : reject(new Error(error.slice(-1000) || `${command} exited with ${code}`)))
+    child.on('error', (spawnError) => settle(reject, spawnError))
+    child.on('close', (code) => {
+      if (timedOut) return settle(reject, new Error(`${command} timed out after ${timeoutMs} ms`))
+      if (code === 0) return settle(resolve, output)
+      settle(reject, new Error(error.slice(-1000) || `${command} exited with ${code}`))
+    })
   })
 }
 
@@ -681,10 +800,20 @@ const server = createServer(async (request, response) => {
       const url = typeof body.url === 'string' ? body.url.trim() : ''
       const platform = platformOf(url)
       if (!platform) return sendError(response, 400, 'UNSUPPORTED_URL', 'URL HTTPS YouTube, TikTok, Instagram, atau Facebook yang valid wajib diisi.')
-      const infoArgs = ['--js-runtimes', 'node', '--dump-single-json', '--skip-download', '--no-playlist']
-      if (platform === 'youtube') infoArgs.push('--extractor-args', youtubeExtractorArgs(youtubeClientSets[0]))
-      infoArgs.push(url)
-      const raw = await runYtDlp(infoArgs, { platform })
+      const cachedInfo = readInfoCache(url)
+      if (cachedInfo) return send(response, 200, cachedInfo)
+      let raw
+      if (platform === 'youtube') {
+        // Gabungkan permintaan bersamaan untuk URL yang sama.
+        if (!infoInFlight.has(url)) {
+          const task = runYoutubeInfoFast(url).finally(() => infoInFlight.delete(url))
+          infoInFlight.set(url, task)
+        }
+        raw = await infoInFlight.get(url)
+      } else {
+        const infoArgs = ['--js-runtimes', 'node', '--dump-single-json', '--skip-download', '--no-playlist', url]
+        raw = await runYtDlp(infoArgs, { platform })
+      }
       const info = JSON.parse(raw)
       const formats = Array.isArray(info.formats) ? info.formats : []
       const qualityList = [...qualities].map(Number).sort((a, b) => a - b)
@@ -752,12 +881,16 @@ const server = createServer(async (request, response) => {
         if (videoBytes > 0) sizes[res] = Math.round(((videoBytes + audioBytes) / (1024 * 1024)) * 10) / 10
       }
       const duration = durationSec > 0 ? Math.round(durationSec) : undefined
-      return send(response, 200, { title: safeFileTitle(info.title || ''), resolutions, fps, platform, sizes, duration })
+      const payload = { title: safeFileTitle(info.title || ''), resolutions, fps, platform, sizes, duration }
+      writeInfoCache(url, payload)
+      return send(response, 200, payload)
     } catch (error) {
       const raw = error instanceof Error ? error.message : String(error)
       const friendly = classifyError(raw)
       logLine(`local yt-dlp info failed: ${raw.slice(-600)}`, true)
-      const status = friendly.code === 'NO_VIDEO' ? 422 : friendly.code === 'UNSUPPORTED_URL' ? 400 : 502
+      // Pakai 503 (bukan 502): Cloudflare mengganti body respons 502/504 dari origin
+      // dengan halaman error-nya sendiri, sehingga pesan JSON hilang.
+      const status = friendly.code === 'NO_VIDEO' ? 422 : friendly.code === 'UNSUPPORTED_URL' ? 400 : 503
       return sendError(response, status, friendly.code, friendly.error)
     }
   }
@@ -807,7 +940,7 @@ const server = createServer(async (request, response) => {
     const raw = error instanceof Error ? error.message : String(error)
     logLine(`local yt-dlp download failed: ${raw.slice(-600)}`, true)
     const friendly = classifyError(raw)
-    return sendError(response, 502, friendly.code, friendly.error)
+    return sendError(response, 503, friendly.code, friendly.error)
   }
 })
 

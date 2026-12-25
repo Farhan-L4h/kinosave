@@ -465,6 +465,50 @@ proksi dikosongkan sementara → `Ws_R9j2wfig` 720p/60fps gagal (error tampil) �
 proksi dipulihkan → `/retry` sukses (video 1.3 MB terkirim) → pesan error lama
 hilang dari chat tanpa hapus manual.
 
+### Metadata YouTube cepat (v1.7.1)
+
+- **Penyebab**: `/api/info` YouTube di provider mencoba proksi publik satu per satu
+  tanpa batas waktu per percobaan, lalu 4 percobaan langsung dengan PO token.
+  Bila semua gagal, total waktu bisa >60 dtk sehingga adapter Vercel memutus
+  koneksi dengan pesan "Provider terlalu lama merespons.". Cloudflare juga
+  mengganti respons 502/504 dari origin dengan halaman error-nya sendiri, jadi
+  pesan JSON hilang.
+- **Perbaikan provider (`server.mjs`)**: metadata YouTube diambil dengan
+  percobaan paralel (3 proksi publik teratas + 2 percobaan langsung): proksi
+  `web_safari,visionos`, langsung `web_safari,visionos` dan `tv_embedded`,
+  semuanya `fetch_pot=always` dengan `--socket-timeout 10 --retries 0
+  --extractor-retries 0`. Hasil tercepat dipakai; proses lain dimatikan
+  (SIGTERM lalu SIGKILL). Timeout: proksi 25 dtk (`YOUTUBE_INFO_ATTEMPT_TIMEOUT_MS`),
+  langsung 10 dtk (`YOUTUBE_INFO_DIRECT_TIMEOUT_MS`), batas total 30 dtk
+  (`YOUTUBE_INFO_DEADLINE_MS`). Metadata yang berhasil di-cache 10 menit
+  (`INFO_CACHE_TTL_MS`, maks 200 URL); permintaan bersamaan untuk URL sama
+  digabung. Cooldown proksi gagal 5 → 2 menit.
+- **Error JSON lolos Cloudflare**: provider memakai HTTP 503 (bukan 502/504)
+  untuk error umum di `/api/info` dan `/api/download`, karena Cloudflare
+  mengganti body 502/504 dengan halaman error.
+- **PO token lewat koneksi langsung (patch manual plugin bgutil)**: file
+  `/root/.config/yt-dlp/plugins/bgutil-ytdlp-pot-provider/yt_dlp_plugins/extractor/getpot_bgutil_http.py`
+  diubah di VPS (tidak ada di repo): baris `'proxy': request.request_proxy,`
+  menjadi `'proxy': None,  # KinoSave: PO token via koneksi langsung VPS`.
+  Cadangan file asli: `getpot_bgutil_http.py.bak` di folder yang sama. Efek:
+  BotGuard/GenerateIT dibuat dari IP VPS langsung, proksi hanya dipakai untuk
+  request yt-dlp (BotGuard via proksi publik sering gagal/timeout). Terapkan
+  ulang setelah pasang/update plugin:
+  `sed -i "s/'proxy': request.request_proxy,/'proxy': None,  # KinoSave: PO token via koneksi langsung VPS/" /root/.config/yt-dlp/plugins/bgutil-ytdlp-pot-provider/yt_dlp_plugins/extractor/getpot_bgutil_http.py`,
+  lalu pastikan `yt-dlp --verbose` menampilkan `PO Token Providers: bgutil:http-2.0.2`.
+- **Refresh proksi lebih agresif**: `youtube-proxy-refresh.sh` menguji 3000
+  kandidat (`PROXY_MAX_CANDIDATES`), cek koneksi paralel 100, validasi paralel 8
+  dengan timeout 40 dtk per proksi, batas 900 dtk, dan berhenti lebih awal bila
+  sudah 6 proksi valid (`PROXY_TARGET_VALID`). Watchdog mempercepat refresh ke
+  20 menit (`PROXY_REFRESH_LOW_INTERVAL`) bila daftar valid < 4 proksi
+  (`PROXY_REFRESH_LOW_COUNT`).
+- **Hasil uji 2026-12-25**: `/api/info` YouTube tidak lagi menggantung 60 dtk;
+  error kini JSON 503 (`BOT_CHECK`/`PROVIDER_TIMEOUT`/`DOWNLOAD_FAILED`) dalam
+  ~23-30 dtk; Facebook tetap 200 (~1-5 dtk). YouTube 200 belum bisa diverifikasi:
+  IP VPS tetap kena bot-check langsung, dan tiga refresh proksi publik hari itu
+  hanya meloloskan 0-1 proksi dari ~140 kandidat hidup (proksi publik cepat mati
+  atau kena 429). Pemulihan penuh butuh cookies YouTube baru atau proksi stabil.
+
 ### YouTube tanpa cookies — proksi egress (v1.5.1)
 
 IP VPS Altare (`172.241.7.163`) masih sering kena bot-check YouTube walau PO

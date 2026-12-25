@@ -137,13 +137,18 @@ maybe_daily_cleanup() {
 }
 
 # Segarkan daftar proksi egress YouTube di latar belakang (default tiap 1 jam).
+# Bila daftar proksi valid sedikit, refresh berikutnya dipercepat (default 20 menit).
 maybe_proxy_refresh() {
-  local last=0 now script="$APP_DIR/bin/youtube-proxy-refresh.sh"
+  local last=0 now script="$APP_DIR/bin/youtube-proxy-refresh.sh" interval="${PROXY_REFRESH_INTERVAL:-3600}"
+  local low_interval="${PROXY_REFRESH_LOW_INTERVAL:-1200}" low_count="${PROXY_REFRESH_LOW_COUNT:-4}" count=0 proxy_file="${YOUTUBE_PROXY_FILE:-$APP_DIR/youtube-proxies.txt}"
   [ -x "$script" ] || return 0
   now=$(date +%s)
   [ -f "$LAST_PROXY_REFRESH" ] && last=$(cat "$LAST_PROXY_REFRESH" 2>/dev/null || echo 0)
   case "$last" in ''|*[!0-9]*) last=0;; esac
-  if [ $((now - last)) -ge "${PROXY_REFRESH_INTERVAL:-3600}" ]; then
+  count=$(grep -cE '^(https?|socks5h?)://' "$proxy_file" 2>/dev/null || true)
+  case "$count" in ''|*[!0-9]*) count=0;; esac
+  if [ "$count" -lt "$low_count" ]; then interval="$low_interval"; fi
+  if [ $((now - last)) -ge "$interval" ]; then
     date +%s > "$LAST_PROXY_REFRESH" 2>/dev/null || true
     if [ -n "$SETSID" ]; then
       setsid nohup nice -n 10 "$script" >/dev/null 2>&1 < /dev/null 8>&- 9>&- &
