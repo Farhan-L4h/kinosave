@@ -45,6 +45,7 @@ const HEALTH_TARGETS = [
   { key: 'youtube', name: 'YouTube', url: 'https://www.youtube.com/watch?v=Ws_R9j2wfig' },
   { key: 'tiktok', name: 'TikTok', url: 'https://www.tiktok.com/@tiktok/video/7106594312292453675' },
   { key: 'instagram', name: 'Instagram', url: 'https://www.instagram.com/reel/Dfjx7zNBeyD/' },
+  { key: 'facebook', name: 'Facebook', url: 'https://www.facebook.com/NASAes/videos/orion/1478111223521759' },
 ]
 
 function log(...args) { console.log(new Date().toISOString(), ...args) }

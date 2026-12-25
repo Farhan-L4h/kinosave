@@ -593,7 +593,7 @@ Audio: 320/192/128 kbps.
 - `/api/info` kini mendukung YouTube, TikTok, dan Instagram. Web menampilkan judul/resolusi asli; bila metadata sosial gagal, web memakai pilihan default.
 - Progress download nyata dari yt-dlp terbaca di status job (`progress` 0-100) dan tampil di web; tombol **COBA LAGI** muncul saat gagal.
 - Error per platform dibedakan (blokir IP, bot-check, butuh login, tanpa video, terlalu panjang, terlalu besar, format tidak tersedia).
-- Monitor VPS mengecek cookies YouTube (SID, `__Secure-1PSID`, `LOGIN_INFO`, umur > 21 hari) dan uji metadata YouTube/TikTok/Instagram tiap 1 jam, dengan alert Telegram.
+- Monitor VPS mengecek cookies YouTube (SID, `__Secure-1PSID`, `LOGIN_INFO`, umur > 21 hari) dan uji metadata YouTube/TikTok/Instagram/Facebook tiap 1 jam, dengan alert Telegram.
 - Cleanup harian mengirim laporan pemakaian ke Telegram (downloads, temp bot, log, total `/opt/kinosave`, data KinoSave / batas).
 - Autostart VPS dipasang di `/etc/profile.d/kinosave-autostart.sh` sebagai cadangan selain `/root/.profile` (VPS memakai tini, tanpa systemd). `kinosave-ctl restart-api` untuk restart provider saja.
 - Terminal persisten: jalankan `kinosave-term` (tmux session `kinosave`) agar pekerjaan panjang tetap hidup walau SSH putus.

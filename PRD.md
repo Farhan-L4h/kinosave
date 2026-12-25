@@ -537,7 +537,7 @@ cookies di-dedupe 24 jam. Restart manual lewat `kinosave-ctl restart` /
 - **File aman**: URL hasil memakai token acak 48 hex (`/files/<token>/<nama>`), kedaluwarsa 1 jam; file job gagal dihapus.
 - **Metadata & error**: `/api/info` melayani YouTube, TikTok, Instagram. Error diklasifikasikan (`IP_BLOCKED`, `BOT_CHECK`, `LOGIN_REQUIRED`, `NO_VIDEO`, `TOO_LONG`, `FILE_TOO_LARGE`, `FORMAT_UNAVAILABLE`, `UNAVAILABLE`, `UNSUPPORTED_URL`, `RATE_LIMITED`, `BUSY`).
 - **Web**: progress unduhan nyata dari status job, tombol COBA LAGI, metadata sosial dengan fallback kualitas default.
-- **Monitor VPS**: cek cookies YouTube tiap 1 jam (kelengkapan + umur) dan uji metadata 3 platform tiap 1 jam; alert Telegram dengan dedupe 30 menit.
+- **Monitor VPS**: cek cookies YouTube tiap 1 jam (kelengkapan + umur) dan uji metadata 4 platform (YouTube/TikTok/Instagram/Facebook) tiap 1 jam; alert Telegram dengan dedupe 30 menit.
 
 ### Update v1.4 — kurangi spam alert monitor
 
@@ -554,6 +554,7 @@ cookies di-dedupe 24 jam. Restart manual lewat `kinosave-ctl restart` /
 - **Unduhan**: Facebook diperlakukan seperti Instagram/TikTok: cookies biasa (`COOKIES_FILE`) atau `FACEBOOK_COOKIES_FILE` bila diisi, tanpa proksi egress YouTube. Bila metadata gagal, bot memakai pilihan default 1080/720/480/360 dan web memakai default sosial.
 - **UI**: label platform `Facebook`, penanda riwayat `FB` (warna biru), pesan bantuan/validasi menyebut Facebook.
 - **Tes**: `bot.test.mjs` menguji deteksi `www.facebook.com/watch`, `fb.watch`, `m.facebook.com`.
+- **Monitor**: health check Facebook ditambahkan dengan video publik NASA en español (`facebook.com/NASAes/videos/orion/1478111223521759`, 11 dtk, 720/1080/1440p); alert hanya setelah 2 kali gagal beruntun dan dedupe 12 jam, plus log info gagal diabaikan agar tidak memicu alert palsu.
 
 ### Update v1.6.0 — egress stabil (proksi ISP/residensial) sebagai prioritas
 
