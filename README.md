@@ -361,8 +361,16 @@ Proksi publik gratis tetap tidak stabil. Dukungan egress tetap sudah dipasang:
   terpasang.
 - Kredensial disamarkan di log (`user:pass@` → `***@`); `/status` hanya
   menampilkan host proksi stabil.
-- Cara pasang: beli proxy ISP/residensial statis (mis. IPRoyal), lalu isi env
-  `YOUTUBE_STABLE_PROXY` di `/opt/kinosave/kinosave.env` atau tulis URL ke
+- Validasi sebelum dipasang: `kinosave-ctl check-proxy 'http://user:pass@host:port'`
+  (atau langsung `/opt/kinosave/bin/check-stable-proxy.sh ...`). Skrip ini hanya
+  mengecek: format URL, koneksi ke `youtube.com/generate_204` lewat proksi, lalu
+  validasi yt-dlp (`web_safari` + PO token) pada `Ws_R9j2wfig`. Tidak mengubah
+  layanan atau daftar proksi. Exit 0 = `PASS`, exit 1 = `FAIL`; kredensial
+  disamarkan di keluaran. Tanpa argumen, skrip membaca env `YOUTUBE_STABLE_PROXY`
+  atau file stabil.
+- Cara pasang: beli proxy ISP/residensial statis (mis. IPRoyal), validasi dengan
+  `kinosave-ctl check-proxy <url>`, lalu isi env `YOUTUBE_STABLE_PROXY` di
+  `/opt/kinosave/kinosave.env` atau tulis URL ke
   `/opt/kinosave/youtube-stable-proxy.txt`, lalu `kinosave-ctl restart`. Cek
   `/status` menampilkan `🔒 Proksi stabil: terpasang (host:port)`.
 
@@ -532,9 +540,9 @@ dari batas 8.0 GB`, dan laporan cleanup menampilkan `Data KinoSave: X / 8 GB`.
 scp -P 26389 deploy/ytdlp/server.mjs root@sg-sgp06.altare.global:/opt/kinosave/deploy/ytdlp/server.mjs
 scp -P 26389 deploy/ytdlp/cookies.txt root@sg-sgp06.altare.global:/root/.kinosave/cookies.txt
 scp -P 26389 deploy/vps/bot.mjs deploy/vps/monitor.mjs root@sg-sgp06.altare.global:/opt/kinosave/bot/
-scp -P 26389 deploy/vps/cleanup.sh deploy/vps/youtube-proxy-refresh.sh root@sg-sgp06.altare.global:/opt/kinosave/bin/
+scp -P 26389 deploy/vps/cleanup.sh deploy/vps/youtube-proxy-refresh.sh deploy/vps/check-stable-proxy.sh root@sg-sgp06.altare.global:/opt/kinosave/bin/
 scp -P 26389 deploy/vps/kinosave-ctl root@sg-sgp06.altare.global:/usr/local/bin/kinosave-ctl
-ssh -p 26389 root@sg-sgp06.altare.global 'chmod +x /usr/local/bin/kinosave-ctl /opt/kinosave/bin/cleanup.sh /opt/kinosave/bin/youtube-proxy-refresh.sh; kinosave-ctl restart'
+ssh -p 26389 root@sg-sgp06.altare.global 'chmod +x /usr/local/bin/kinosave-ctl /opt/kinosave/bin/cleanup.sh /opt/kinosave/bin/youtube-proxy-refresh.sh /opt/kinosave/bin/check-stable-proxy.sh; kinosave-ctl restart'
 ```
 
 

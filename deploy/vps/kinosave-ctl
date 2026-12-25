@@ -303,10 +303,11 @@ case "${1:-status}" in
   ensure) ensure_all ;;
   restart-api) mark_manual_restart; stop_one api; ensure_one api node "$APP_DIR/deploy/ytdlp/server.mjs"; status_all ;;
   cleanup) run_cleanup; echo "cleanup selesai"; status_all ;;
+  check-proxy) shift; exec "$APP_DIR/bin/check-stable-proxy.sh" "$@" ;;
   _watchdog) watchdog_main ;;
   autostart)
     # Dipanggil dari /root/.profile (boot sandbox / login SSH). Tidak mencetak apa pun.
     start_watchdog >/dev/null 2>&1
     ;;
-  *) echo "Pakai: kinosave-ctl start|stop|restart|status|restart-api|cleanup"; exit 1 ;;
+  *) echo "Pakai: kinosave-ctl start|stop|restart|status|restart-api|cleanup|check-proxy [url]"; exit 1 ;;
 esac

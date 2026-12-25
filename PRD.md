@@ -555,6 +555,7 @@ cookies di-dedupe 24 jam. Restart manual lewat `kinosave-ctl restart` /
 - **Keamanan**: kredensial proxy disamarkan (`user:pass@` → `***@`) di log bot dan provider. `/status` hanya menampilkan host proksi stabil, bukan URL/kata sandi.
 - **Rekomendasi layanan**: proxy ISP/residensial statis (mis. IPRoyal) memberi satu IP egress tetap yang jarang kena bot-check YouTube. Setelah pengguna mendapat URL proxy, isi `YOUTUBE_STABLE_PROXY` di `/opt/kinosave/kinosave.env` (atau tulis ke file stabil) lalu `kinosave-ctl restart`; cek `/status` menampilkan `🔒 Proksi stabil: terpasang (host:port)`.
 - **Uji**: 10 tes unit lulus (termasuk urutan proksi stabil dan penyamaran kredensial). Di VPS belum ada kredensial proksi stabil; `/status` menampilkan `belum diatur`.
+- **Validasi calon proksi stabil**: `deploy/vps/check-stable-proxy.sh` (dipasang di `/opt/kinosave/bin/`, perintah `kinosave-ctl check-proxy [url]`) mengecek format URL, koneksi ke `youtube.com/generate_204` lewat proksi, lalu validasi yt-dlp (`web_safari,visionos` + PO token, tanpa cookies) pada `Ws_R9j2wfig`. Hanya membaca, tidak mengubah layanan/daftar proksi. Exit 0 = `PASS`, exit 1 = `FAIL`; kredensial disamarkan. Tanpa argumen membaca env `YOUTUBE_STABLE_PROXY` atau file stabil.
 
 ### Update v1.5.3 — fallback berlapis, cleanup, status proksi, info ukuran, tes
 
