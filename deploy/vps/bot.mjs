@@ -19,6 +19,9 @@ const LOG_DIR = process.env.LOG_DIR || '/var/log/kinosave'
 // VPS memakai overlay host bersama: statfs/df menampilkan sisa disk host,
 // bukan kuota VPS (15 GB). Jadi batasi pemakaian data KinoSave sendiri.
 const STORAGE_LIMIT_BYTES = Number(process.env.STORAGE_LIMIT_GB || 8) * 1024 * 1024 * 1024
+const STORAGE_GUARD_PCT = Number(process.env.STORAGE_GUARD_PCT || 90)
+const BOT_HOURLY_LIMIT = Number(process.env.BOT_HOURLY_LIMIT || 10)
+const HEALTH_FILE = join(process.env.RUN_DIR || '/run/kinosave', 'health-history.json')
 const DATA_DIRS = ['/opt/kinosave/downloads', TMP_ROOT, LOG_DIR]
 const MAX_DURATION_SEC = Number(process.env.MAX_DURATION || 1800)
 const JOB_TIMEOUT_MS = 15 * 60 * 1000
@@ -109,29 +112,46 @@ function loadYtProxies() {
   return list
 }
 
+const ytProxyStats = new Map()
+
+function ytProxyScore(proxy) {
+  const st = ytProxyStats.get(proxy) || { ok: 0, fail: 0, ms: 0 }
+  const attempts = st.ok + st.fail
+  const rate = (st.ok + 1) / (attempts + 2)
+  const avgMs = attempts ? st.ms / attempts : 15000
+  return rate - (Math.min(avgMs, 30000) / 30000) * 0.3 + (st.ok ? 0.2 : 0)
+}
+
 function pickYtProxies(limit = 4) {
   const all = loadYtProxies()
   if (!all.length) return []
   const now = Date.now()
-  const picked = []
-  for (let i = 0; i < all.length && picked.length < limit; i += 1) {
-    const proxy = all[(ytProxyCursor + i) % all.length]
-    if ((ytProxyCooldown.get(proxy) || 0) > now) continue
-    picked.push(proxy)
-  }
-  if (!picked.length) {
-    const sorted = [...all].sort((a, b) => (ytProxyCooldown.get(a) || 0) - (ytProxyCooldown.get(b) || 0))
-    picked.push(...sorted.slice(0, Math.min(limit, sorted.length)))
-  }
-  ytProxyCursor = (ytProxyCursor + 1) % all.length
-  return picked
+  const stable = loadStableYtProxies()
+  // Proksi stabil selalu di depan; sisanya urut skor (tingkat sukses + kecepatan).
+  const ranked = [...all].sort((a, b) => {
+    const aStable = stable.includes(a) ? 1 : 0
+    const bStable = stable.includes(b) ? 1 : 0
+    if (aStable !== bStable) return bStable - aStable
+    return ytProxyScore(b) - ytProxyScore(a)
+  })
+  const usable = ranked.filter((proxy) => (ytProxyCooldown.get(proxy) || 0) <= now)
+  const picked = usable.length
+    ? usable
+    : [...ranked].sort((a, b) => (ytProxyCooldown.get(a) || 0) - (ytProxyCooldown.get(b) || 0))
+  return picked.slice(0, Math.min(limit, picked.length))
 }
 
-function markYtProxy(proxy, ok) {
+function markYtProxy(proxy, ok, ms = 0) {
+  const st = ytProxyStats.get(proxy) || { ok: 0, fail: 0, ms: 0 }
   if (!ok) {
+    st.fail += 1
+    ytProxyStats.set(proxy, st)
     ytProxyCooldown.set(proxy, Date.now() + YT_PROXY_COOLDOWN_MS)
     return
   }
+  st.ok += 1
+  st.ms += ms
+  ytProxyStats.set(proxy, st)
   ytProxyCooldown.delete(proxy)
   if (ytProxyList.includes(proxy) && ytProxyList[0] !== proxy) {
     ytProxyList = [proxy, ...ytProxyList.filter((item) => item !== proxy)]
@@ -193,6 +213,21 @@ function extractLink(text) {
   const match = text.match(/https?:\/\/[^\s<>"'`]+/i)
   if (!match) return null
   return detectPlatform(match[0].replace(/[),.;!?]+$/, ''))
+}
+
+// Ambil sampai `max` link unik yang didukung dari satu pesan (untuk batch).
+function extractLinks(text, max = 5) {
+  const matches = String(text || '').match(/https?:\/\/[^\s<>"'`]+/gi) || []
+  const links = []
+  const seen = new Set()
+  for (const raw of matches) {
+    const found = detectPlatform(raw.replace(/[),.;!?]+$/, ''))
+    if (!found || seen.has(found.url)) continue
+    seen.add(found.url)
+    links.push(found)
+    if (links.length >= max) break
+  }
+  return links
 }
 
 const pending = new Map()
@@ -324,7 +359,7 @@ function storageUsedBytes() {
 }
 
 function storageFull() {
-  return storageUsedBytes() >= STORAGE_LIMIT_BYTES
+  return storageUsedBytes() >= STORAGE_LIMIT_BYTES * (STORAGE_GUARD_PCT / 100)
 }
 
 function buildFormatArgs(kind, quality, fps) {
@@ -407,12 +442,14 @@ async function downloadMedia({ dir, url, kind, quality, platform, fps }) {
         if (proxyAttempts > 0) await sleep(1000)
         proxyAttempts += 1
         const dup = variant > 0 ? ';formats=duplicate' : ''
+        const startedAt = Date.now()
         try {
           result = await runOnce(['--proxy', proxy, '--extractor-args', `youtube:player_client=${clientVariants[variant]};fetch_pot=always${dup}`])
-          markYtProxy(proxy, true)
+          markYtProxy(proxy, true, Date.now() - startedAt)
           proxyOk = true
           log(`YouTube lewat proksi egress berhasil (percobaan ${proxyAttempts})`)
         } catch (error) {
+          markYtProxy(proxy, false, Date.now() - startedAt)
           remember(error)
           log(`YouTube proksi percobaan ${proxyAttempts} gagal: ${String(error?.message || error).split('\n')[0].slice(0, 180)}`)
         }
@@ -443,6 +480,7 @@ async function downloadMedia({ dir, url, kind, quality, platform, fps }) {
 }
 
 function friendlyError(message) {
+  if (/RATE_LIMIT_CHAT/i.test(message)) return `Batas unduhan per jam tercapai (maksimal ${BOT_HOURLY_LIMIT}/jam). Coba lagi nanti.`
   if (/DISK_FULL/i.test(message)) return 'Penyimpanan server KinoSave hampir penuh. Coba lagi nanti.'
   if (/ruang disk server|penyimpanan server penuh|ENOSPC|No space left on device|Could not create temporary directory|Failed to extract/i.test(message)) return 'Ruang disk server sedang penuh. Coba lagi beberapa saat.'
   if (/ip address is blocked|blocked from accessing/i.test(message)) return 'Platform memblokir server ini untuk post tersebut. Coba pakai link lain.'
@@ -482,9 +520,28 @@ function audioChoiceLabel(bitrate, durationSec) {
 }
 
 let queue = Promise.resolve()
+let pendingCount = 0
 function enqueue(task) {
-  queue = queue.then(task).catch((error) => log('job gagal:', error?.stack || error))
+  pendingCount += 1
+  queue = queue
+    .then(task)
+    .catch((error) => log('job gagal:', error?.stack || error))
+    .finally(() => { pendingCount = Math.max(0, pendingCount - 1) })
   return queue
+}
+function queuePosition() { return pendingCount + 1 }
+
+const chatDownloadTimes = new Map()
+function allowChatDownload(chatId, now = Date.now()) {
+  const key = String(chatId)
+  const list = (chatDownloadTimes.get(key) || []).filter((at) => now - at < 3600 * 1000)
+  if (list.length >= BOT_HOURLY_LIMIT) {
+    chatDownloadTimes.set(key, list)
+    return false
+  }
+  list.push(now)
+  chatDownloadTimes.set(key, list)
+  return true
 }
 
 async function processJob({ chatId, messageId, url, platform, kind, quality, fps, title }) {
@@ -492,6 +549,7 @@ async function processJob({ chatId, messageId, url, platform, kind, quality, fps
   const dir = join(TMP_ROOT, randomBytes(6).toString('hex'))
   activeJobDirs.add(dir)
   try {
+    if (!allowChatDownload(chatId)) throw new Error('RATE_LIMIT_CHAT')
     rememberJob(chatId, { url, platform, kind, quality, fps, title })
     if (storageFull()) throw new Error('DISK_FULL')
     mkdirSync(dir, { recursive: true })
@@ -550,6 +608,8 @@ const HELP_TEXT = [
   `- Durasi video maksimal ${Math.round(MAX_DURATION_SEC / 60)} menit`,
   '- Ukuran file ke Telegram maksimal 50 MB',
   '- File dihapus otomatis setelah dikirim',
+  `- Maksimal ${BOT_HOURLY_LIMIT} unduhan per jam per chat`,
+  '- Bisa kirim beberapa link sekaligus (maksimal 5, kualitas default 720p 30fps)',
 ].join('\n')
 
 function readPid(name) {
@@ -589,6 +649,50 @@ function youtubeProxyStatus(now = Date.now()) {
   return lines
 }
 
+function healthStatusLines(now = Date.now()) {
+  const labels = { youtube: 'YouTube', tiktok: 'TikTok', instagram: 'Instagram', facebook: 'Facebook' }
+  let history = []
+  try {
+    const loaded = JSON.parse(readFileSync(HEALTH_FILE, 'utf8'))
+    if (Array.isArray(loaded)) history = loaded
+  } catch { return [] }
+  if (!history.length) return []
+  const lines = ['', '🩺 Cek platform (monitor):']
+  for (const key of Object.keys(labels)) {
+    const entries = history.filter((item) => item && item.key === key && typeof item.at === 'number')
+    if (!entries.length) continue
+    const last = entries[entries.length - 1]
+    const day = entries.filter((item) => now - item.at <= 24 * 3600 * 1000)
+    const okCount = day.filter((item) => item.ok).length
+    const ageMin = Math.max(0, Math.round((now - last.at) / 60000))
+    const pct = day.length ? Math.round((okCount / day.length) * 100) : 0
+    const ms = Number.isFinite(Number(last.ms)) ? `${(Number(last.ms) / 1000).toFixed(1)} dtk` : '-'
+    lines.push(`   ${last.ok ? '✅' : '❌'} ${labels[key]}: ${last.ok ? 'OK' : 'gagal'} ${ageMin} mnt lalu (${ms}) · 24 jam: ${pct}% (${okCount}/${day.length})`)
+  }
+  return lines.length > 2 ? lines : []
+}
+
+function facebookCookieStatus() {
+  if (!FACEBOOK_COOKIES_FILE) return '🍪 Cookies Facebook: belum diatur (video publik tetap bisa)'
+  if (!existsSync(FACEBOOK_COOKIES_FILE)) return '🍪 Cookies Facebook: ⚠️ file tidak ditemukan'
+  try {
+    const content = readFileSync(FACEBOOK_COOKIES_FILE, 'utf8')
+    const names = new Set()
+    for (const rawLine of content.split(/\r?\n/)) {
+      const line = rawLine.startsWith('#HttpOnly_') ? rawLine.slice('#HttpOnly_'.length) : rawLine
+      if (!line || line.startsWith('#')) continue
+      const parts = line.split('\t')
+      names.add(parts.length >= 7 ? parts[5] : parts[0])
+    }
+    const missing = ['c_user', 'xs'].filter((name) => !names.has(name))
+    if (missing.length) return `🍪 Cookies Facebook: ⚠️ tidak lengkap (kurang ${missing.join(', ')})`
+    const ageDays = Math.round((Date.now() - statSync(FACEBOOK_COOKIES_FILE).mtimeMs) / 86400000)
+    return `🍪 Cookies Facebook: ✅ terpasang (umur ${ageDays} hari)`
+  } catch {
+    return '🍪 Cookies Facebook: ⚠️ file tidak bisa dibaca'
+  }
+}
+
 function buildStatus() {
   const now = new Date()
   const lines = [`📊 Status KinoSave — ${now.toISOString().replace('T', ' ').slice(0, 19)} UTC`, '']
@@ -615,7 +719,9 @@ function buildStatus() {
     } else lines.push('', '🧠 Memori: cgroup tidak terdeteksi')
   } catch { lines.push('', '🧠 Memori: gagal dibaca') }
 
+  lines.push('', facebookCookieStatus())
   lines.push('', ...youtubeProxyStatus(now.getTime()))
+  lines.push(...healthStatusLines(now.getTime()))
 
   try {
     const up = Math.floor(Number(readFileSync('/proc/uptime', 'utf8').split(' ')[0]))
@@ -677,7 +783,7 @@ async function retryLast(chatId) {
   const label = kind === 'audio' ? `audio ${last.quality} kbps` : `${last.quality}p ${last.fps || 30}fps`
   const sent = await tg('sendMessage', {
     chat_id: chatId,
-    text: `🔁 Mengulang unduhan terakhir: ${safeTitle(last.title)}\n${last.platform} — ${label}`,
+    text: `🔁 Mengulang unduhan terakhir: ${safeTitle(last.title)}\n${last.platform} — ${label}\n🕒 Antrean posisi ${queuePosition()}`,
     disable_web_page_preview: true,
   })
   enqueue(() => processJob({
@@ -754,6 +860,33 @@ async function handleLink(chatId, link, mode) {
   })
 }
 
+async function handleBatch(chatId, links, mode) {
+  const list = links.slice(0, 5)
+  const suffix = links.length > 5 ? ' (sisanya diabaikan; maksimal 5 link)' : ''
+  await tg('sendMessage', {
+    chat_id: chatId,
+    text: `📦 ${list.length} link terdeteksi${suffix}. Diproses satu per satu dengan ${mode === 'audio' ? 'audio 128 kbps' : 'video 720p 30fps'}.`,
+    disable_web_page_preview: true,
+  })
+  for (let index = 0; index < list.length; index += 1) {
+    const link = list[index]
+    enqueue(async () => {
+      const sent = await tg('sendMessage', {
+        chat_id: chatId,
+        text: `⏳ Link ${index + 1}/${list.length}: ${link.platform} — posisi antrean ${queuePosition()}`,
+        disable_web_page_preview: true,
+      })
+      await processJob({
+        chatId, messageId: sent.message_id, url: link.url, platform: link.platform,
+        kind: mode === 'audio' ? 'audio' : 'video',
+        quality: mode === 'audio' ? '128' : '720',
+        fps: mode === 'audio' ? null : 30,
+        title: link.platform,
+      })
+    })
+  }
+}
+
 async function handleMessage(message) {
   const chatId = message.chat?.id
   if (!chatId || !ALLOWED_CHATS.has(String(chatId))) { log('abaikan chat tidak diizinkan:', chatId); return }
@@ -796,26 +929,28 @@ async function handleMessage(message) {
       await sendMenu(chatId)
       return
     }
-    const link = extractLink(cmd.arg)
-    if (!link) {
+    const links = extractLinks(cmd.arg, 6)
+    if (!links.length) {
       await tg('sendMessage', { chat_id: chatId, text: 'Link belum didukung. Kirim link YouTube, Instagram, TikTok, atau Facebook.' })
       return
     }
     const state = chatState.get(String(chatId))
     const mode = state?.mode || 'video'
     chatState.delete(String(chatId))
-    await handleLink(chatId, link, mode)
+    if (links.length > 1) await handleBatch(chatId, links, mode)
+    else await handleLink(chatId, links[0], mode)
     return
   }
 
   if (/^\/\w+/.test(text)) return
 
-  const link = extractLink(text)
-  if (link) {
+  const links = extractLinks(text, 6)
+  if (links.length) {
     const state = chatState.get(String(chatId))
     const mode = state?.mode || 'video'
     chatState.delete(String(chatId))
-    await handleLink(chatId, link, mode)
+    if (links.length > 1) await handleBatch(chatId, links, mode)
+    else await handleLink(chatId, links[0], mode)
     return
   }
 
@@ -899,7 +1034,7 @@ async function handleCallback(query) {
     }
     item.fps = Number(fps)
     pending.delete(token)
-    await tg('editMessageText', { chat_id: chatId, message_id: messageId, text: `🕒 Masuk antrean... (${item.quality}p ${fps}fps)` }).catch(() => {})
+    await tg('editMessageText', { chat_id: chatId, message_id: messageId, text: `🕒 Masuk antrean posisi ${queuePosition()}... (${item.quality}p ${fps}fps)` }).catch(() => {})
     enqueue(() => processJob({ chatId, messageId, url: item.url, platform: item.platform, kind: 'video', quality: item.quality, fps: item.fps, title: item.title }))
     return
   }
@@ -914,7 +1049,7 @@ async function handleCallback(query) {
       return
     }
     pending.delete(token)
-    await tg('editMessageText', { chat_id: chatId, message_id: messageId, text: `🕒 Masuk antrean... (audio ${bitrate}kbps)` }).catch(() => {})
+    await tg('editMessageText', { chat_id: chatId, message_id: messageId, text: `🕒 Masuk antrean posisi ${queuePosition()}... (audio ${bitrate}kbps)` }).catch(() => {})
     enqueue(() => processJob({ chatId, messageId, url: item.url, platform: item.platform, kind: 'audio', quality: bitrate, fps: null, title: item.title }))
     return
   }
@@ -977,7 +1112,8 @@ async function main() {
 }
 
 export {
-  detectPlatform, extractLink, friendlyError, safeTitle, parseDownloadCommand,
+  detectPlatform, extractLink, extractLinks, friendlyError, safeTitle, parseDownloadCommand,
+  allowChatDownload, queuePosition, healthStatusLines, facebookCookieStatus,
   loadStableYtProxies, maskProxy, proxyHost,
   loadYtProxies, pickYtProxies, markYtProxy, resetYtProxyCooldown,
   rememberJob, setErrorMsg, lastJobs, saveLastJobs, pruneLastJobs, pruneBotTemp,

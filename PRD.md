@@ -6,9 +6,9 @@
 
 | Field | Nilai |
 | --- | --- |
-| Versi dokumen | 1.6.0 |
-| Tanggal | 2026-12-24 |
-| Catatan | v1.6.0: dukungan egress stabil (proksi ISP/residensial) sebagai prioritas, terpisah dari proksi publik; kredensial disamarkan. |
+| Versi dokumen | 1.7.0 |
+| Tanggal | 2026-12-25 |
+| Catatan | v1.7.0: hardening operasional (cookie Facebook, guard kuota, antrean/batas chat, riwayat health check, skor proksi, PWA share target, batch link, update yt-dlp otomatis + rollback, backup terenkripsi). |
 | Owner | Farhan (kinosave.han06.web.id) |
 | Status | Dipakai (v0.1.0 ter-install di Windows) |
 | Repo | `github.com/Farhan-L4h/kinosave` |
@@ -547,6 +547,19 @@ cookies di-dedupe 24 jam. Restart manual lewat `kinosave-ctl restart` /
 - Alert cookies YouTube di-dedupe 24 jam. Restart lewat `kinosave-ctl restart`/`restart-api` ditandai manual sehingga tidak memicu alert restart layanan.
 - **Cleanup**: laporan harian ke Telegram berisi ukuran downloads, temp bot, log, total `/opt/kinosave`, dan disk bebas.
 - **Autostart & terminal**: hook `/etc/profile.d/kinosave-autostart.sh` + `/etc/bash.bashrc` (VPS tanpa systemd), `kinosave-term` (tmux) untuk sesi persisten, dan `kinosave-ctl restart-api`.
+
+### Update v1.7.0 — hardening operasional
+
+- **Cookie Facebook**: monitor memeriksa `FACEBOOK_COOKIES_FILE` (`c_user`, `xs`, umur file <= `COOKIE_MAX_AGE_DAYS`), alert 24 jam bila env diisi tetapi file hilang/tidak lengkap/kedaluwarsa. Bot `/status` menampilkan status cookie Facebook.
+- **Kuota**: `cleanup.sh` menghapus file tertua (LRU) sampai data <= 70% `STORAGE_LIMIT_GB`; monitor alert di 75% (dedupe 12 jam) dan 90% (dedupe 6 jam); bot (`storageFull`) dan provider (`storageBlocked` → `STORAGE_FULL`, HTTP 503) menolak unduhan baru di atas `STORAGE_GUARD_PCT` (default 90%). `api/download.ts` memetakan `STORAGE_FULL` ke pesan ramah.
+- **Antrean & batas chat**: `BOT_HOURLY_LIMIT` (default 10) unduhan per jam per chat; pesan posisi antrean; job tetap serial.
+- **Riwayat health check**: monitor menulis `/run/kinosave/health-history.json` (24 jam, maks 2000 entri: key, ok, ms, at); bot `/status` menampilkan status terakhir, waktu respons, dan persentase 24 jam per platform.
+- **Skor proksi**: `server.mjs` dan `bot.mjs` menyimpan statistik sukses/gagal/waktu per proksi; pemilihan: proksi stabil di depan, sisanya urut skor (success rate + latensi), cooldown tetap berlaku.
+- **PWA**: `public/manifest.webmanifest` (share_target GET `title/text/url`), `public/sw.js` (tanpa cache), ikon 192/512, link manifest di `index.html`. `Conten.tsx` membaca parameter share/`?url=` saat mount.
+- **Batch link**: web (`Conten.tsx`: textarea, `extractLinks`, hasil berupa daftar `results`) dan bot (`extractLinks`, `handleBatch`) menerima maksimal 5 link per pesan. Web memproses berurutan dengan format/kualitas terpilih; bot memakai video 720p 30fps atau audio 128 kbps.
+- **Update yt-dlp**: `deploy/vps/update-ytdlp.sh`, subperintah `kinosave-ctl update-ytdlp`, dijadwalkan mingguan oleh watchdog (interval `YTDLP_UPDATE_INTERVAL`). Mengunduh `yt-dlp_linux` rilis terbaru, cek versi, ganti atomik, uji `Ws_R9j2wfig` via `/api/info` (curl 150 dtk), rollback bila gagal; lock `/dev/shm/kinosave-ytdlp-update.lock`; stamp diset di awal agar watchdog tidak meluncurkan instance ganda. Insiden 2026-12-25: beberapa instance `yt-dlp -U` bersamaan merusak biner; biner dipulihkan dari rilis resmi dan skrip diperbaiki memakai lock + ganti atomik.
+- **Backup**: `deploy/vps/backup-config.sh`, subperintah `kinosave-ctl backup`, dijadwalkan mingguan (`BACKUP_INTERVAL`), lock `/dev/shm/kinosave-backup.lock`. Menulis arsip `.tar.gz.enc` AES-256-CBC PBKDF2 ke `/root/kinosave-backups/`, rotasi 7, kunci `/root/.kinosave/backup.key` (`chmod 600`). Kunci wajib disalin ke luar VPS. Dokumen restore ada di README.
+- **Deploy VPS**: `bot.mjs`, `monitor.mjs`, `server.mjs`, skrip `bin/` (termasuk `kinosave-ctl` di `/usr/local/bin`) sudah dipasang dan layanan restart. Uji: health check 4 platform OK (YouTube 34 dtk, TikTok 3.9 dtk, Instagram 4.6 dtk, Facebook 4.4 dtk), backup & update-ytdlp berjalan, 13 tes unit lulus, `npm run build` lulus.
 
 ### Update v1.6.2 — dukungan Facebook
 

@@ -12,6 +12,8 @@ WATCHDOG_LOCK="/dev/shm/kinosave-watchdog.lock"
 CTL_LOCK="/dev/shm/kinosave-ctl.lock"
 LAST_CLEANUP="/dev/shm/kinosave-last-cleanup"
 LAST_PROXY_REFRESH="/dev/shm/kinosave-last-proxy-refresh"
+LAST_YTDLP_UPDATE="/dev/shm/kinosave-last-ytdlp-update"
+LAST_BACKUP="/dev/shm/kinosave-last-backup"
 BOT_FLAG="$APP_DIR/bot/enabled"
 MAX_LOG_BYTES=2097152
 SETSID=$(command -v setsid || true)
@@ -151,6 +153,40 @@ maybe_proxy_refresh() {
   fi
 }
 
+# Pembaruan yt-dlp mingguan (backup + uji + rollback otomatis di dalam skrip).
+maybe_ytdlp_update() {
+  local last=0 now script="$APP_DIR/bin/update-ytdlp.sh"
+  [ -x "$script" ] || return 0
+  now=$(date +%s)
+  [ -f "$LAST_YTDLP_UPDATE" ] && last=$(cat "$LAST_YTDLP_UPDATE" 2>/dev/null || echo 0)
+  case "$last" in ''|*[!0-9]*) last=0;; esac
+  if [ $((now - last)) -ge "${YTDLP_UPDATE_INTERVAL:-604800}" ]; then
+    date +%s > "$LAST_YTDLP_UPDATE" 2>/dev/null || true
+    if [ -n "$SETSID" ]; then
+      setsid nohup nice -n 10 "$script" >/dev/null 2>&1 < /dev/null 8>&- 9>&- &
+    else
+      nohup nice -n 10 "$script" >/dev/null 2>&1 < /dev/null &
+    fi
+  fi
+}
+
+# Backup konfigurasi terenkripsi mingguan.
+maybe_backup() {
+  local last=0 now script="$APP_DIR/bin/backup-config.sh"
+  [ -x "$script" ] || return 0
+  now=$(date +%s)
+  [ -f "$LAST_BACKUP" ] && last=$(cat "$LAST_BACKUP" 2>/dev/null || echo 0)
+  case "$last" in ''|*[!0-9]*) last=0;; esac
+  if [ $((now - last)) -ge "${BACKUP_INTERVAL:-604800}" ]; then
+    date +%s > "$LAST_BACKUP" 2>/dev/null || true
+    if [ -n "$SETSID" ]; then
+      setsid nohup nice -n 10 "$script" >/dev/null 2>&1 < /dev/null 8>&- 9>&- &
+    else
+      nohup nice -n 10 "$script" >/dev/null 2>&1 < /dev/null &
+    fi
+  fi
+}
+
 watchdog_main() {
   exec 9>>"$WATCHDOG_LOCK" || exit 1
   flock -n 9 || exit 0
@@ -159,6 +195,8 @@ watchdog_main() {
   while true; do
     maybe_daily_cleanup
     maybe_proxy_refresh
+    maybe_ytdlp_update
+    maybe_backup
     ensure_all
     sleep 10 &
     wait $!
@@ -304,10 +342,12 @@ case "${1:-status}" in
   restart-api) mark_manual_restart; stop_one api; ensure_one api node "$APP_DIR/deploy/ytdlp/server.mjs"; status_all ;;
   cleanup) run_cleanup; echo "cleanup selesai"; status_all ;;
   check-proxy) shift; exec "$APP_DIR/bin/check-stable-proxy.sh" "$@" ;;
+  backup) exec "$APP_DIR/bin/backup-config.sh" force ;;
+  update-ytdlp) exec "$APP_DIR/bin/update-ytdlp.sh" force ;;
   _watchdog) watchdog_main ;;
   autostart)
     # Dipanggil dari /root/.profile (boot sandbox / login SSH). Tidak mencetak apa pun.
     start_watchdog >/dev/null 2>&1
     ;;
-  *) echo "Pakai: kinosave-ctl start|stop|restart|status|restart-api|cleanup|check-proxy [url]"; exit 1 ;;
+  *) echo "Pakai: kinosave-ctl start|stop|restart|status|restart-api|cleanup|check-proxy [url]|backup|update-ytdlp"; exit 1 ;;
 esac

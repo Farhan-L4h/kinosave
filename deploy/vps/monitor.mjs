@@ -40,7 +40,14 @@ function mark(key) {
 const LOCAL_API = process.env.LOCAL_API || `http://127.0.0.1:${process.env.PORT || 9001}`
 const LOCAL_API_KEY = (process.env.LOCAL_DOWNLOAD_API_KEY || process.env.MEDIA_PROVIDER_API_KEY || '').trim()
 const COOKIES_FILE = (process.env.COOKIES_FILE || '/root/.kinosave/cookies.txt').trim()
+const FACEBOOK_COOKIES_FILE = (process.env.FACEBOOK_COOKIES_FILE || '').trim()
 const COOKIE_MAX_AGE_DAYS = Number(process.env.COOKIE_MAX_AGE_DAYS || 21)
+const HEALTH_FILE = join(process.env.RUN_DIR || '/run/kinosave', 'health-history.json')
+let healthHistory = []
+try {
+  const loaded = JSON.parse(readFileSync(HEALTH_FILE, 'utf8'))
+  if (Array.isArray(loaded)) healthHistory = loaded
+} catch {}
 const HEALTH_TARGETS = [
   { key: 'youtube', name: 'YouTube', url: 'https://www.youtube.com/watch?v=Ws_R9j2wfig' },
   { key: 'tiktok', name: 'TikTok', url: 'https://www.tiktok.com/@tiktok/video/7106594312292453675' },
@@ -217,9 +224,14 @@ async function checkResources() {
   const now = Date.now()
   try {
     const used = DATA_DIRS.reduce((sum, path) => sum + dirBytes(path), 0)
-    if (used >= STORAGE_LIMIT_BYTES && !recent('res:disk', 6 * 3600 * 1000)) {
-      mark('res:disk')
-      await send(`💾 KinoSave: data mencapai ${mb(used)} MB dari batas ${(STORAGE_LIMIT_BYTES / (1024 * 1024 * 1024)).toFixed(1)} GB.`)
+    const pct = STORAGE_LIMIT_BYTES > 0 ? used / STORAGE_LIMIT_BYTES : 0
+    const limitGb = (STORAGE_LIMIT_BYTES / (1024 * 1024 * 1024)).toFixed(1)
+    if (pct >= 0.9 && !recent('res:disk:90', 6 * 3600 * 1000)) {
+      mark('res:disk:90')
+      await send(`💾 KinoSave: data ${mb(used)} MB dari batas ${limitGb} GB (${Math.round(pct * 100)}%). Unduhan baru ditahan sampai ruang lega. Jalankan kinosave-ctl cleanup.`)
+    } else if (pct >= 0.75 && !recent('res:disk:75', 12 * 3600 * 1000)) {
+      mark('res:disk:75')
+      await send(`💾 KinoSave: data ${mb(used)} MB dari batas ${limitGb} GB (${Math.round(pct * 100)}%). Pembersihan otomatis akan mulai menghapus file lama.`)
     }
   } catch {}
   try {
@@ -238,8 +250,16 @@ const healthFailStreak = new Map()
 const healthOkStreak = new Map()
 let cookieProblem = null
 
+function recordHealth(key, ok, ms) {
+  healthHistory.push({ at: Date.now(), key, ok, ms })
+  const cutoff = Date.now() - 24 * 3600 * 1000
+  healthHistory = healthHistory.filter((item) => item.at >= cutoff).slice(-2000)
+  try { writeFileSync(HEALTH_FILE, JSON.stringify(healthHistory)) } catch {}
+}
+
 async function checkPlatforms() {
   for (const target of HEALTH_TARGETS) {
+    const startedAt = Date.now()
     let ok = false
     let detail = ''
     try {
@@ -257,6 +277,7 @@ async function checkPlatforms() {
     } catch (error) {
       detail = error?.message || 'fetch gagal'
     }
+    recordHealth(target.key, ok, Date.now() - startedAt)
     const alertKey = `health:${target.key}`
     if (!ok) {
       healthOkStreak.set(target.key, 0)
@@ -289,7 +310,7 @@ async function checkCookieHealth() {
     const content = readFileSync(COOKIES_FILE, 'utf8')
     const names = new Set()
     for (const rawLine of content.split(/\r?\n/)) {
-      const line = rawLine.startsWith('#HttpOnly_') ? rawLine.slice('#HttpOnly_'.length) : rawLine
+    const line = rawLine.startsWith('#HttpOnly_') ? rawLine.slice('#HttpOnly_'.length) : rawLine
       if (!line || line.startsWith('#')) continue
       const parts = line.split('\t')
       names.add(parts.length >= 7 ? parts[5] : parts[0])
@@ -326,6 +347,61 @@ async function checkCookieHealth() {
   }
 }
 
+function readCookieNames(path) {
+  const names = new Set()
+  const content = readFileSync(path, 'utf8')
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.startsWith('#HttpOnly_') ? rawLine.slice('#HttpOnly_'.length) : rawLine
+    if (!line || line.startsWith('#')) continue
+    const parts = line.split('	')
+    names.add(parts.length >= 7 ? parts[5] : parts[0])
+  }
+  return names
+}
+
+let facebookCookieProblem = null
+
+async function checkFacebookCookies() {
+  if (!FACEBOOK_COOKIES_FILE) return
+  let issue = null
+  try {
+    if (!existsSync(FACEBOOK_COOKIES_FILE)) {
+      issue = 'file cookies Facebook tidak ditemukan'
+    } else {
+      const names = readCookieNames(FACEBOOK_COOKIES_FILE)
+      const missing = ['c_user', 'xs'].filter((name) => !names.has(name))
+      if (missing.length) {
+        issue = `cookies Facebook tidak lengkap (kurang ${missing.join(', ')})`
+      } else {
+        const ageDays = (Date.now() - statSync(FACEBOOK_COOKIES_FILE).mtimeMs) / 86400000
+        if (ageDays > COOKIE_MAX_AGE_DAYS) {
+          issue = `cookies Facebook sudah berumur ${Math.round(ageDays)} hari; sebaiknya ekspor ulang`
+        }
+      }
+    }
+  } catch {
+    issue = 'file cookies Facebook tidak bisa dibaca'
+  }
+  if (!issue) {
+    const hadAlert = facebookCookieProblem || Object.keys(alertState).some((k) => k.startsWith('fbcookie:'))
+    if (hadAlert) {
+      for (const k of Object.keys(alertState)) if (k.startsWith('fbcookie:')) delete alertState[k]
+      try { writeFileSync(STATE_FILE, JSON.stringify(alertState)) } catch {}
+      await send('✅ KinoSave: cookies Facebook valid kembali.')
+      log('cookies Facebook valid')
+    }
+    facebookCookieProblem = null
+    return
+  }
+  facebookCookieProblem = issue
+  const key = `fbcookie:${issue}`
+  if (!recent(key, COOKIE_DEDUPE_MS)) {
+    mark(key)
+    await send(`🍪 KinoSave: ${issue}. Ekspor cookies Facebook (c_user, xs) ke ${FACEBOOK_COOKIES_FILE}.`)
+    log(`facebook cookie issue: ${issue}`)
+  }
+}
+
 // ---------- Main ----------
 async function main() {
   try { mkdirSync(RUN_DIR, { recursive: true }) } catch {}
@@ -346,6 +422,7 @@ async function main() {
     if (tick % 12 === 0) await checkResources().catch((error) => log('checkResources error:', error?.message || error))
     if (tick === 13 || tick % 720 === 0) await checkPlatforms().catch((error) => log('checkPlatforms error:', error?.message || error))
     if (tick === 14 || tick % 720 === 0) await checkCookieHealth().catch((error) => log('checkCookieHealth error:', error?.message || error))
+    if (tick === 15 || tick % 720 === 0) await checkFacebookCookies().catch((error) => log('checkFacebookCookies error:', error?.message || error))
     await sleep(5000)
   }
 }

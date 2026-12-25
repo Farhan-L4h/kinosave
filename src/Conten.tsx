@@ -64,6 +64,18 @@ function detectPlatform(value: string): Platform | null {
   return null
 }
 
+// Ambil sampai `max` link unik yang didukung dari teks (satu atau beberapa baris).
+function extractLinks(value: string, max = 5): string[] {
+  const matches = value.match(/https?:\/\/[^\s<>"'`]+/gi) || []
+  const links: string[] = []
+  for (const raw of matches) {
+    const clean = raw.replace(/[),.;!?]+$/, '')
+    if (detectPlatform(clean) && !links.includes(clean)) links.push(clean)
+    if (links.length >= max) break
+  }
+  return links
+}
+
 function readHistory(): HistoryEntry[] {
   try {
     const saved = localStorage.getItem(HISTORY_KEY)
@@ -100,7 +112,7 @@ export default function KinoSave() {
   const [isLoading, setIsLoading] = useState(false)
   const [cancelController, setCancelController] = useState<AbortController | null>(null)
   const [error, setError] = useState('')
-  const [result, setResult] = useState<DownloadResult | null>(null)
+  const [results, setResults] = useState<DownloadResult[]>([])
   const [notice, setNotice] = useState('')
   const [debugLogs, setDebugLogs] = useState<DebugLog[]>([])
   const [isLogOpen, setIsLogOpen] = useState(false)
@@ -110,6 +122,19 @@ export default function KinoSave() {
 
   useEffect(() => {
     setHistory(readHistory())
+  }, [])
+
+  // Share target PWA / ?url=...: ambil link dari parameter URL lalu isi kolom input.
+  useEffect(() => {
+    try {
+      const params = new URLSearchParams(window.location.search)
+      const shared = [params.get('url'), params.get('text'), params.get('title')].filter(Boolean).join(' ')
+      if (!shared) return
+      const found = extractLinks(shared)
+      if (!found.length) return
+      setUrl(found.join('\n'))
+      window.history.replaceState({}, '', window.location.pathname)
+    } catch {}
   }, [])
 
   useEffect(() => {
@@ -124,15 +149,16 @@ export default function KinoSave() {
   }, [])
 
   useEffect(() => {
-    const value = url.trim()
-    if (!value) {
+    const raw = url.trim()
+    const value = extractLinks(raw)[0] || ''
+    if (!raw) {
       setIsInfoLoading(false)
       setInfoProgress(0)
       setAvailableQualities([])
       setAvailableFps([])
       return
     }
-    const platform = detectPlatform(value)
+    const platform = value ? detectPlatform(value) : null
     if (!platform) {
       setIsInfoLoading(false)
       setAvailableQualities([])
@@ -153,7 +179,10 @@ export default function KinoSave() {
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [url])
 
-  const detectedPlatform = useMemo(() => detectPlatform(url.trim()), [url])
+  const detectedPlatform = useMemo(() => {
+    const first = extractLinks(url.trim())[0]
+    return first ? detectPlatform(first) : null
+  }, [url])
 
   async function loadAvailableQualities(value: string, platform: Platform) {
     setIsInfoLoading(true)
@@ -229,7 +258,7 @@ export default function KinoSave() {
 
   function resetFeedback() {
     setError('')
-    setResult(null)
+    setResults([])
     setNotice('')
     setProgress(0)
     setProgressLabel('')
@@ -287,97 +316,116 @@ export default function KinoSave() {
   async function handleSubmit(event?: FormEvent) {
     event?.preventDefault()
     resetFeedback()
-    const normalizedUrl = url.trim()
-    const platform = detectPlatform(normalizedUrl)
-
-    if (!normalizedUrl) {
+    const rawInput = url.trim()
+    const links = extractLinks(rawInput)
+    if (!rawInput) {
       setError('Tempelkan link terlebih dahulu.')
       addDebugLog('Validasi gagal: URL kosong.')
       return
     }
-    if (!platform) {
+    if (!links.length) {
       setError('Link harus berasal dari YouTube, TikTok, Instagram, atau Facebook.')
       addDebugLog('Validasi gagal: platform link tidak dikenali.')
       return
     }
-    if (platform === 'youtube' && (isInfoLoading || availableQualities.length === 0)) {
+    const firstPlatform = detectPlatform(links[0]) as Platform
+    if (firstPlatform === 'youtube' && (isInfoLoading || availableQualities.length === 0)) {
       setError('Tunggu kualitas media selesai dimuat sebelum memproses link.')
       addDebugLog('Validasi gagal: resolusi belum tersedia.')
       return
     }
-
+    const total = links.length
+    const prefix = (index: number) => (total > 1 ? `[${index + 1}/${total}] ` : '')
     setIsLoading(true)
     setProgress(8)
     setProgressLabel('Menghubungi server downloader...')
-    addDebugLog(`Memulai request: format=${format.toUpperCase()}, kualitas=${quality}p, URL=${normalizedUrl}`)
-    addDebugLog(`Validasi lolos: platform ${PLATFORM_LABELS[platform]} dan kualitas media tersedia.`)
-    addHistory(normalizedUrl, platform, format, 'pending', videoTitle || undefined)
+    addDebugLog(`Memulai request: format=${format.toUpperCase()}, kualitas=${quality}p, jumlah link=${total}`)
+    addDebugLog(`Validasi lolos: platform ${PLATFORM_LABELS[firstPlatform]} dan kualitas media tersedia.`)
+    if (total > 1) addDebugLog(`Mode batch: ${total} link diproses satu per satu.`)
 
-    let progressTimer: number | undefined
-    let polling = false
+    const collected: DownloadResult[] = []
     const controller = new AbortController()
     setCancelController(controller)
+    let currentTimer: number | undefined
+    const clearTimer = () => {
+      if (currentTimer !== undefined) {
+        window.clearInterval(currentTimer)
+        currentTimer = undefined
+      }
+    }
     try {
-      progressTimer = window.setInterval(() => {
-        setProgress((current) => {
-          if (current >= 88) return current
-          if (polling) {
-            return Math.min(current + 1, 40)
-          }
-          if (current < 35) setProgressLabel(`Mengambil metadata ${PLATFORM_LABELS[platform]}...`)
-          else if (current < 70) setProgressLabel(format === 'video' ? 'Mengunduh dan menggabungkan media...' : 'Mengunduh dan menyiapkan MP3...')
-          else setProgressLabel(format === 'video' ? 'Mengonversi ke MP4 kompatibel...' : 'Menyiapkan file audio...')
-          return Math.min(current + 4, 88)
+      for (let index = 0; index < total; index += 1) {
+        if (controller.signal.aborted) throw new DOMException('Download dibatalkan.', 'AbortError')
+        const normalizedUrl = links[index]
+        const platform = detectPlatform(normalizedUrl) as Platform
+        let polling = false
+        const setStageLabel = (text: string) => setProgressLabel(`${prefix(index)}${text}`)
+        setProgress(index === 0 ? 8 : 12)
+        setStageLabel('Menghubungi server downloader...')
+        addDebugLog(`${prefix(index)}Memulai: ${normalizedUrl}`)
+        addHistory(normalizedUrl, platform, format, 'pending', index === 0 ? (videoTitle || undefined) : undefined)
+
+        currentTimer = window.setInterval(() => {
+          setProgress((current) => {
+            if (current >= 88) return current
+            if (polling) return Math.min(current + 1, 40)
+            if (current < 35) setStageLabel(`Mengambil metadata ${PLATFORM_LABELS[platform]}...`)
+            else if (current < 70) setStageLabel(format === 'video' ? 'Mengunduh dan menggabungkan media...' : 'Mengunduh dan menyiapkan MP3...')
+            else setStageLabel(format === 'video' ? 'Mengonversi ke MP4 kompatibel...' : 'Menyiapkan file audio...')
+            return Math.min(current + 4, 88)
+          })
+        }, 900)
+        addDebugLog(`${prefix(index)}Mengirim request POST /api/download ke backend.`)
+        const turnstileToken = TURNSTILE_SITE_KEY
+          ? (document.querySelector('[name="cf-turnstile-response"]') as HTMLInputElement | null)?.value || ''
+          : ''
+        const response = await fetch('/api/download', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ url: normalizedUrl, quality, fps, format, ...(turnstileToken ? { turnstileToken } : {}) }),
+          signal: controller.signal,
         })
-      }, 900)
-      addDebugLog('Mengirim request POST /api/download ke backend.')
-      const turnstileToken = TURNSTILE_SITE_KEY
-        ? (document.querySelector('[name="cf-turnstile-response"]') as HTMLInputElement | null)?.value || ''
-        : ''
-      const response = await fetch('/api/download', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: normalizedUrl, quality, fps, format, ...(turnstileToken ? { turnstileToken } : {}) }),
-        signal: controller.signal,
-      })
-      const data = await response.json().catch(() => ({}))
-      const responseMessage = typeof data.error === 'string' ? data.error : `HTTP ${response.status}`
-      addDebugLog(`Response backend: HTTP ${response.status}; status=${response.ok ? 'OK' : 'GAGAL'}${data.error ? `; pesan="${responseMessage}"` : '; payload diterima'}`)
-      if (Array.isArray(data.logs)) data.logs.forEach((entry: unknown) => { if (typeof entry === 'string') addBackendLog(entry) })
-      if (!response.ok) throw new Error(data.error || 'Layanan download belum tersedia.')
+        const data = await response.json().catch(() => ({}))
+        const responseMessage = typeof data.error === 'string' ? data.error : `HTTP ${response.status}`
+        addDebugLog(`${prefix(index)}Response backend: HTTP ${response.status}; status=${response.ok ? 'OK' : 'GAGAL'}${data.error ? `; pesan="${responseMessage}"` : '; payload diterima'}`)
+        if (Array.isArray(data.logs)) data.logs.forEach((entry: unknown) => { if (typeof entry === 'string') addBackendLog(entry) })
+        if (!response.ok) throw new Error(data.error || 'Layanan download belum tersedia.')
 
-      let downloadUrl = typeof data.downloadUrl === 'string' ? data.downloadUrl : ''
-      let providerFilename = typeof data.filename === 'string' ? data.filename : ''
-      if (!downloadUrl && data.status === 'processing' && typeof data.jobId === 'string') {
-        polling = true
-        addDebugLog(`Job ${data.jobId} berjalan di server; mulai polling status.`)
-        const job = await waitForJob(data.jobId, controller.signal, platform)
-        downloadUrl = job.url
-        providerFilename = job.filename || ''
-      }
-      if (!downloadUrl) {
-        addDebugLog(`Response gagal: downloadUrl tidak ada; keys=${Object.keys(data).join(', ') || 'kosong'}.`)
-        throw new Error('Server tidak mengembalikan link download.')
-      }
+        let downloadUrl = typeof data.downloadUrl === 'string' ? data.downloadUrl : ''
+        let providerFilename = typeof data.filename === 'string' ? data.filename : ''
+        if (!downloadUrl && data.status === 'processing' && typeof data.jobId === 'string') {
+          polling = true
+          addDebugLog(`${prefix(index)}Job ${data.jobId} berjalan di server; mulai polling status.`)
+          const job = await waitForJob(data.jobId, controller.signal, platform)
+          downloadUrl = job.url
+          providerFilename = job.filename || ''
+        }
+        if (!downloadUrl) {
+          addDebugLog(`${prefix(index)}Response gagal: downloadUrl tidak ada; keys=${Object.keys(data).join(', ') || 'kosong'}.`)
+          throw new Error('Server tidak mengembalikan link download.')
+        }
 
-      const extension = format === 'audio' ? 'mp3' : 'mp4'
-      const filename = providerFilename.trim()
-        ? providerFilename
-        : `${videoTitle || 'kinosave-download'}.${extension}`
-      setResult({ downloadUrl, filename, platform })
-      setProgress(100)
-      setProgressLabel('Selesai. File siap diunduh.')
-      addDebugLog(`Download siap: ${filename}.`)
-      addHistory(normalizedUrl, platform, format, 'completed', videoTitle || undefined)
+        const extension = format === 'audio' ? 'mp3' : 'mp4'
+        const filename = providerFilename.trim()
+          ? providerFilename
+          : `${(index === 0 ? videoTitle : '') || 'kinosave-download'}.${extension}`
+        collected.push({ downloadUrl, filename, platform })
+        setResults([...collected])
+        setProgress(total > 1 ? Math.round(((index + 1) / total) * 100) : 100)
+        setProgressLabel(total > 1 ? `${index + 1} dari ${total} file siap diunduh.` : 'Selesai. File siap diunduh.')
+        addDebugLog(`${prefix(index)}Download siap: ${filename}.`)
+        addHistory(normalizedUrl, platform, format, 'completed', index === 0 ? (videoTitle || undefined) : undefined)
+        clearTimer()
+      }
     } catch (requestError) {
       const message = requestError instanceof DOMException && requestError.name === 'AbortError'
         ? 'Download dibatalkan.'
         : requestError instanceof Error ? requestError.message : 'Terjadi kesalahan. Coba lagi.'
       addDebugLog(`Request gagal: ${message}`)
-      setError(message)
+      setError(total > 1 && collected.length ? `${collected.length} dari ${total} file selesai. ${message}` : message)
       if (TURNSTILE_SITE_KEY) (window as unknown as { turnstile?: { reset?: () => void } }).turnstile?.reset?.()
     } finally {
-      if (progressTimer !== undefined) window.clearInterval(progressTimer)
+      clearTimer()
       setCancelController(null)
       setIsLoading(false)
     }
@@ -405,6 +453,8 @@ export default function KinoSave() {
     saveHistory([])
     setNotice('Riwayat telah dibersihkan.')
   }
+
+  const totalLinks = extractLinks(url).length
 
   return (
     <div className="app-shell">
@@ -443,11 +493,12 @@ export default function KinoSave() {
             <form onSubmit={handleSubmit}>
               <label htmlFor="media-url">Media URL</label>
               <div className="url-input-wrap">
-                <input
+                <textarea
                   id="media-url"
+                  rows={totalLinks > 1 ? Math.min(5, totalLinks) : 2}
                   value={url}
                   onChange={(event) => { setUrl(event.target.value); resetFeedback() }}
-                  placeholder="https://..."
+                  placeholder="https://... (bisa tempel sampai 5 link)"
                   autoComplete="off"
                 />
                 {url && <button type="button" className="paste-button" onClick={() => { setUrl(''); resetFeedback() }}>CLEAR</button>}
@@ -511,15 +562,15 @@ export default function KinoSave() {
                   )}
                 </div>
               )}
-              {result && (
-                <div className="result-box">
+              {results.map((item, index) => (
+                <div className="result-box" key={`${item.downloadUrl}-${index}`}>
                   <div>
-                    <span className="result-label">READY TO SAVE</span>
-                    <strong>{result.filename}</strong>
+                    <span className="result-label">{results.length > 1 ? `READY TO SAVE ${index + 1}/${results.length}` : 'READY TO SAVE'}</span>
+                    <strong>{item.filename}</strong>
                   </div>
-                  <a className="secondary-button" href={result.downloadUrl} target="_blank" rel="noreferrer">DOWNLOAD</a>
+                  <a className="secondary-button" href={item.downloadUrl} target="_blank" rel="noreferrer">DOWNLOAD</a>
                 </div>
-              )}
+              ))}
             </form>
             <section className="debug-log">
               <button className="debug-log-toggle" type="button" onClick={() => setIsLogOpen((open) => !open)} aria-expanded={isLogOpen}>
@@ -586,7 +637,7 @@ export default function KinoSave() {
         </section>
 
         <footer className="footer-bar">
-          <span>SUPPORTED: YOUTUBE · TIKTOK · INSTAGRAM</span>
+          <span>SUPPORTED: YOUTUBE · TIKTOK · INSTAGRAM · FACEBOOK</span>
           <span>YOUR DATA STAYS IN THIS BROWSER</span>
         </footer>
       </main>

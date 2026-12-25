@@ -31,6 +31,9 @@ const maxConcurrent = Number(process.env.MAX_CONCURRENT || 2)
 const maxPerIp = Number(process.env.MAX_ACTIVE_PER_IP || 2)
 const maxDurationSec = Number(process.env.MAX_DURATION || 1800)
 const maxFileBytes = Number(process.env.MAX_FILE_BYTES || 300 * 1024 * 1024)
+const storageLimitBytes = Number(process.env.STORAGE_LIMIT_GB || 8) * 1024 * 1024 * 1024
+const storageGuardPct = Number(process.env.STORAGE_GUARD_PCT || 90)
+const storageDirs = [downloadDir, process.env.BOT_TMP_DIR || '/var/tmp/kinosave-bot', process.env.LOG_DIR || '/var/log/kinosave']
 const rateLimitMax = Number(process.env.RATE_LIMIT_MAX || 12)
 const rateWindowMs = Number(process.env.RATE_LIMIT_WINDOW_MS || 10 * 60 * 1000)
 const infoRateLimitMax = Number(process.env.INFO_RATE_LIMIT_MAX || 40)
@@ -71,6 +74,26 @@ setInterval(() => {
 
 function keyHash(value) {
   return createHash('sha256').update(value).digest('hex')
+}
+
+function dirBytes(path) {
+  let total = 0
+  let entries
+  try { entries = readdirSync(path, { withFileTypes: true }) } catch { return 0 }
+  for (const entry of entries) {
+    const full = join(path, entry.name)
+    try {
+      if (entry.isDirectory()) total += dirBytes(full)
+      else if (entry.isFile()) total += statSync(full).size
+    } catch {}
+  }
+  return total
+}
+
+function storageBlocked() {
+  if (!(storageLimitBytes > 0)) return false
+  const used = storageDirs.reduce((sum, path) => sum + dirBytes(path), 0)
+  return used >= storageLimitBytes * (storageGuardPct / 100)
 }
 
 function maskProxy(value) {
@@ -221,29 +244,46 @@ function loadYoutubeProxies() {
   return list
 }
 
+const youtubeProxyStats = new Map()
+
+function youtubeProxyScore(proxy) {
+  const st = youtubeProxyStats.get(proxy) || { ok: 0, fail: 0, ms: 0 }
+  const attempts = st.ok + st.fail
+  const rate = (st.ok + 1) / (attempts + 2)
+  const avgMs = attempts ? st.ms / attempts : 15000
+  return rate - (Math.min(avgMs, 30000) / 30000) * 0.3 + (st.ok ? 0.2 : 0)
+}
+
 function pickYoutubeProxies() {
   const all = loadYoutubeProxies()
   if (!all.length) return []
   const now = Date.now()
-  const picked = []
-  for (let i = 0; i < all.length && picked.length < YOUTUBE_PROXY_MAX_ATTEMPTS; i += 1) {
-    const proxy = all[(youtubeProxyCursor + i) % all.length]
-    if ((youtubeProxyCooldown.get(proxy) || 0) > now) continue
-    picked.push(proxy)
-  }
-  if (!picked.length) {
-    const sorted = [...all].sort((a, b) => (youtubeProxyCooldown.get(a) || 0) - (youtubeProxyCooldown.get(b) || 0))
-    picked.push(...sorted.slice(0, Math.min(YOUTUBE_PROXY_MAX_ATTEMPTS, sorted.length)))
-  }
-  youtubeProxyCursor = (youtubeProxyCursor + 1) % all.length
-  return picked
+  const stable = loadStableYoutubeProxies()
+  // Proksi stabil selalu di depan; sisanya urut skor (tingkat sukses + kecepatan).
+  const ranked = [...all].sort((a, b) => {
+    const aStable = stable.includes(a) ? 1 : 0
+    const bStable = stable.includes(b) ? 1 : 0
+    if (aStable !== bStable) return bStable - aStable
+    return youtubeProxyScore(b) - youtubeProxyScore(a)
+  })
+  const usable = ranked.filter((proxy) => (youtubeProxyCooldown.get(proxy) || 0) <= now)
+  const picked = usable.length
+    ? usable
+    : [...ranked].sort((a, b) => (youtubeProxyCooldown.get(a) || 0) - (youtubeProxyCooldown.get(b) || 0))
+  return picked.slice(0, Math.min(YOUTUBE_PROXY_MAX_ATTEMPTS, picked.length))
 }
 
-function markYoutubeProxy(proxy, ok) {
+function markYoutubeProxy(proxy, ok, ms = 0) {
+  const st = youtubeProxyStats.get(proxy) || { ok: 0, fail: 0, ms: 0 }
   if (!ok) {
+    st.fail += 1
+    youtubeProxyStats.set(proxy, st)
     youtubeProxyCooldown.set(proxy, Date.now() + YOUTUBE_PROXY_COOLDOWN_MS)
     return
   }
+  st.ok += 1
+  st.ms += ms
+  youtubeProxyStats.set(proxy, st)
   youtubeProxyCooldown.delete(proxy)
   // Proksi yang berhasil dipindah ke depan agar unduhan berikutnya cepat.
   if (youtubeProxyList.includes(proxy) && youtubeProxyList[0] !== proxy) {
@@ -406,14 +446,15 @@ async function runYtDlp(args, { platform = '', onStdout } = {}) {
       const proxy = proxies[index]
       logLine(`yt-dlp YouTube: mencoba lewat proksi egress (${index + 1}/${proxies.length}) + PO token baru.`)
       if (index > 0) await new Promise((resolve) => setTimeout(resolve, 1000))
+      const startedAt = Date.now()
       try {
         const proxiedArgs = [...baseArgs, '--proxy', proxy, '--extractor-args', youtubeExtractorArgs('web_safari,visionos', { duplicate: index > 0 }), url]
         const output = await runCommand('yt-dlp', proxiedArgs, { onStdout })
-        markYoutubeProxy(proxy, true)
+        markYoutubeProxy(proxy, true, Date.now() - startedAt)
         logLine('yt-dlp YouTube: berhasil lewat proksi egress.')
         return output
       } catch (error) {
-        markYoutubeProxy(proxy, false)
+        markYoutubeProxy(proxy, false, Date.now() - startedAt)
         remember(error)
       }
     }
@@ -750,6 +791,7 @@ const server = createServer(async (request, response) => {
     if (!allowRate(ip, rateLimitMax)) {
       return sendError(response, 429, 'RATE_LIMITED', 'Terlalu banyak permintaan download. Coba lagi beberapa menit lagi.')
     }
+    if (storageBlocked()) return sendError(response, 503, 'STORAGE_FULL', 'Penyimpanan server KinoSave hampir penuh. Coba lagi nanti.')
     if (activeJobs.size >= maxConcurrent) return sendError(response, 429, 'BUSY', 'Server lokal sedang sibuk. Coba lagi.')
     if ((activeByIp.get(ip) || 0) >= maxPerIp) return sendError(response, 429, 'BUSY', 'Terlalu banyak unduhan berjalan dari jaringan ini. Tunggu sebentar.')
     const id = randomUUID()

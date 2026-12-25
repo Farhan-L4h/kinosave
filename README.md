@@ -238,6 +238,9 @@ LOCAL_DOWNLOAD_API_KEY=<secret key>
 # INSTAGRAM_COOKIES_FILE=/root/.kinosave/instagram-cookies.txt
 # TIKTOK_COOKIES_FILE=/root/.kinosave/tiktok-cookies.txt
 # FACEBOOK_COOKIES_FILE=/root/.kinosave/facebook-cookies.txt
+# STORAGE_GUARD_PCT=90
+# STORAGE_LIMIT_GB=8
+# BOT_HOURLY_LIMIT=10
 ```
 
 Never commit API keys, cookies, or local environment files.
@@ -303,6 +306,47 @@ platform hanya setelah 2 kegagalan beruntun (dedupe 12 jam; cookies 24 jam).
   blokir job/alert hanya dari sisa disk host bersama (bukan kuota VPS). Lock
   bot/monitor memakai abstract socket Linux, bukan file lock. Layanan VPS
   wajib satu instance per nama; `stop` wajib mematikan seluruh process group.
+
+### Hardening v1.7.0 (monitor, kuota, antrean, PWA, batch, backup)
+
+- **Cookies Facebook**: monitor memeriksa `FACEBOOK_COOKIES_FILE` tiap jam
+  (ada `c_user` dan `xs`, umur file <= `COOKIE_MAX_AGE_DAYS`). Alert hanya
+  bila env diisi dan file hilang/tidak lengkap/kedaluwarsa; dedupe 24 jam.
+  File: `/root/.kinosave/facebook-cookies.txt` (`chmod 600`), tambah
+  `FACEBOOK_COOKIES_FILE=...` di `kinosave.env`, lalu `kinosave-ctl restart`.
+- **Pengaman kuota 8 GB**: `cleanup.sh` menghapus file tertua (LRU) bila data
+  di atas 70% batas, monitor memberi alert di 75% dan 90% (dedupe 12 jam/6 jam),
+  dan bot/provider menolak unduhan baru di atas `STORAGE_GUARD_PCT` (default 90%).
+- **Antrean & batas per chat**: bot membatasi `BOT_HOURLY_LIMIT` (default 10)
+  unduhan per jam per chat, menampilkan posisi antrean, dan tetap memproses
+  satu job dalam satu waktu.
+- **Status cek platform**: monitor menyimpan riwayat 24 jam di
+  `/run/kinosave/health-history.json`; `/status` bot menampilkan status
+  terakhir, waktu respons, dan persentase sukses 24 jam tiap platform.
+- **Skor proksi**: proksi stabil selalu di depan; proksi publik diurutkan
+  berdasarkan tingkat sukses dan waktu respons (in-memory) di bot dan provider.
+- **PWA + share target**: `public/manifest.webmanifest`, `public/sw.js`, ikon
+  192/512. Setelah dipasang di HP, link bisa dibagikan langsung ke KinoSave;
+  parameter `?url=`/`text=` otomatis mengisi kolom input.
+- **Batch link**: web dan bot menerima sampai 5 link sekaligus (dipisah spasi
+  atau baris baru). Web memakai format/kualitas terpilih satu per satu; bot
+  memakai video 720p 30fps atau audio 128 kbps dan mengirim tiap file terpisah.
+- **Update yt-dlp mingguan**: `kinosave-ctl update-ytdlp` (otomatis 7 hari)
+  mengunduh rilis resmi `yt-dlp_linux`, mengganti biner secara atomik, menguji
+  `Ws_R9j2wfig` lewat `/api/info`, dan rollback otomatis bila uji gagal.
+  Log: `/var/log/kinosave/ytdlp-update.log`; cadangan: `/opt/kinosave/backups/yt-dlp.prev`.
+  Ada lock (`/dev/shm/kinosave-ytdlp-update.lock`) agar tidak ada dua update bersamaan.
+- **Backup konfigurasi terenkripsi**: `kinosave-ctl backup` (otomatis 7 hari)
+  menulis `kinosave-YYYYmmdd-HHMMSS.tar.gz.enc` (AES-256, PBKDF2) ke
+  `/root/kinosave-backups/`, rotasi 7 file. Isi: `kinosave.env`, cookies,
+  daftar proksi, skrip layanan, `server.mjs`, `bot.mjs`, `monitor.mjs`.
+  Kunci: `/root/.kinosave/backup.key` (`chmod 600`) — **salin kunci ini ke
+  tempat aman di luar VPS**; tanpa kunci backup tidak bisa dibuka.
+  Restore: `openssl enc -d -aes-256-cbc -pbkdf2 -pass file:/root/.kinosave/backup.key -in /root/kinosave-backups/<file>.enc | tar xzf - -C /`
+  lalu `kinosave-ctl restart`. Log: `/var/log/kinosave/backup.log`.
+- **Tes**: 13 tes unit bot lulus (deteksi Facebook, extractLinks/batch,
+  batas unduhan per chat, status cookies Facebook, riwayat cek kesehatan,
+  proksi). `npm run build` lulus.
 
 ### Cookies YouTube (v1.2)
 

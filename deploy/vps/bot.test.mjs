@@ -27,6 +27,9 @@ process.env.YOUTUBE_PROXY_FILE = proxyFile
 process.env.YOUTUBE_STABLE_PROXY_FILE = stableProxyFile
 process.env.LAST_PROXY_REFRESH_FILE = refreshFile
 process.env.PROXY_REFRESH_INTERVAL = '3600'
+const fbCookies = join(work, 'fb-cookies.txt')
+writeFileSync(fbCookies, '#HttpOnly_.facebook.com\tTRUE\t/\tTRUE\t0\tc_user\t123\n.facebook.com\tTRUE\t/\tTRUE\t0\txs\tabc\n')
+process.env.FACEBOOK_COOKIES_FILE = fbCookies
 process.env.TELEGRAM_BOT_TOKEN = '123:test'
 process.env.TELEGRAM_ALLOWED_CHATS = '1'
 
@@ -144,4 +147,35 @@ test('label pilihan resolusi/audio dan status proksi', () => {
   assert.match(lines, /Proksi YouTube: \d+ aktif, 0 cooldown/)
   assert.match(lines, /refresh berikutnya: ± 50 menit lagi/)
   assert.doesNotMatch(lines, /Tidak ada proksi/)
+})
+
+test('extractLinks mengambil beberapa link unik dan membatasi maksimal', () => {
+  const text = 'https://youtu.be/a https://www.facebook.com/watch/?v=1 https://youtu.be/a lagi https://vt.tiktok.com/z/'
+  const links = bot.extractLinks(text)
+  assert.equal(links.length, 3)
+  assert.deepEqual(links.map((item) => item.platform), ['YouTube', 'Facebook', 'TikTok'])
+  const many = Array.from({ length: 8 }, (_, i) => `https://youtu.be/video${i}`).join(' ')
+  assert.equal(bot.extractLinks(many).length, 5)
+  assert.equal(bot.extractLinks('tanpa link').length, 0)
+})
+
+test('allowChatDownload membatasi unduhan per jam per chat', () => {
+  assert.match(bot.friendlyError('RATE_LIMIT_CHAT'), /Batas unduhan per jam/)
+  for (let i = 0; i < 10; i += 1) assert.equal(bot.allowChatDownload('rate-chat', 1_000_000 + i), true)
+  assert.equal(bot.allowChatDownload('rate-chat', 1_000_020), false)
+  assert.equal(bot.allowChatDownload('chat-lain', 1_000_020), true)
+  assert.equal(bot.allowChatDownload('rate-chat', 1_000_000 + 3600 * 1000 + 1), true)
+})
+
+test('status Facebook cookies dan riwayat cek kesehatan terbaca', () => {
+  assert.match(bot.facebookCookieStatus(), /terpasang/)
+  const now = 10_000_000
+  writeFileSync(join(runDir, 'health-history.json'), JSON.stringify([
+    { at: now - 3600 * 1000, key: 'facebook', ok: true, ms: 1500 },
+    { at: now - 60000, key: 'facebook', ok: false, ms: 900 },
+    { at: now - 30000, key: 'youtube', ok: true, ms: 4200 },
+  ]))
+  const lines = bot.healthStatusLines(now).join('\n')
+  assert.ok(lines.includes('❌ Facebook: gagal 1 mnt lalu (0.9 dtk) · 24 jam: 50% (1/2)'), lines)
+  assert.ok(lines.includes('✅ YouTube: OK 1 mnt lalu (4.2 dtk)'), lines)
 })

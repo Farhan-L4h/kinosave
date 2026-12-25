@@ -113,6 +113,7 @@ function providerErrorMessage(code?: string) {
   if (normalizedCode === 'NO_VIDEO') return 'Post ini tidak berisi video yang bisa diunduh.'
   if (normalizedCode === 'TOO_LONG') return 'Video terlalu panjang untuk diunduh.'
   if (normalizedCode === 'FILE_TOO_LARGE') return 'File terlalu besar untuk diunduh di server ini.'
+  if (normalizedCode === 'STORAGE_FULL') return 'Penyimpanan server KinoSave hampir penuh. Coba lagi nanti.'
   if (normalizedCode === 'UNAVAILABLE') return 'Konten privat atau tidak tersedia.'
   if (normalizedCode === 'UNSUPPORTED_URL') return 'Link media tidak dapat diproses oleh provider.'
   if (normalizedCode.includes('RATE') || normalizedCode.includes('LIMIT')) return 'Provider sedang membatasi permintaan. Coba lagi nanti.'
