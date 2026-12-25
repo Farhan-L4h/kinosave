@@ -13,6 +13,7 @@ const ALLOWED_CHATS = new Set((process.env.TELEGRAM_ALLOWED_CHATS || '').split('
 const TMP_ROOT = process.env.BOT_TMP_DIR || '/var/tmp/kinosave-bot'
 const YTDLP_BIN = process.env.YTDLP_BIN || 'yt-dlp'
 const COOKIES_FILE = (process.env.COOKIES_FILE || '').trim()
+const FACEBOOK_COOKIES_FILE = (process.env.FACEBOOK_COOKIES_FILE || '').trim()
 const MAX_UPLOAD_BYTES = 48 * 1024 * 1024
 const LOG_DIR = process.env.LOG_DIR || '/var/log/kinosave'
 // VPS memakai overlay host bersama: statfs/df menampilkan sisa disk host,
@@ -141,6 +142,7 @@ const PLATFORMS = [
   { name: 'YouTube', hosts: new Set(['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be']) },
   { name: 'Instagram', hosts: new Set(['instagram.com', 'www.instagram.com', 'm.instagram.com']) },
   { name: 'TikTok', hosts: new Set(['tiktok.com', 'www.tiktok.com', 'm.tiktok.com', 'vm.tiktok.com', 'vt.tiktok.com']) },
+  { name: 'Facebook', hosts: new Set(['facebook.com', 'www.facebook.com', 'm.facebook.com', 'web.facebook.com', 'mbasic.facebook.com', 'fb.watch']) },
 ]
 
 const YT_FALLBACK_RES = [2160, 1440, 1080, 720, 480, 360]
@@ -364,13 +366,14 @@ async function downloadMedia({ dir, url, kind, quality, platform, fps }) {
   const formatArgs = buildFormatArgs(kind, quality, fps)
   const commonArgs = [...common]
   if (isYouTube) commonArgs.push('--match-filter', `duration <= ${MAX_DURATION_SEC}`)
-  // Cookies hanya untuk Instagram/TikTok. YouTube memakai PO token (tanpa cookies)
+  // Cookies hanya untuk Instagram/TikTok/Facebook. YouTube memakai PO token (tanpa cookies)
   // dan proksi egress bila IP VPS kena bot-check.
+  const cookieSource = platform === 'Facebook' ? (FACEBOOK_COOKIES_FILE || COOKIES_FILE) : COOKIES_FILE
   const runOnce = async (extra = [], useCookies = !isYouTube) => {
     const args = [...commonArgs, ...formatArgs, ...extra, url]
-    if (!useCookies || !COOKIES_FILE || !existsSync(COOKIES_FILE)) return run(YTDLP_BIN, args, JOB_TIMEOUT_MS)
+    if (!useCookies || !cookieSource || !existsSync(cookieSource)) return run(YTDLP_BIN, args, JOB_TIMEOUT_MS)
     const tempCookies = join(dir, `cookies-${randomBytes(4).toString('hex')}.txt`)
-    copyFileSync(COOKIES_FILE, tempCookies)
+    copyFileSync(cookieSource, tempCookies)
     try {
       return await run(YTDLP_BIN, [...args, '--cookies', tempCookies], JOB_TIMEOUT_MS)
     } finally {
@@ -532,7 +535,7 @@ async function processJob({ chatId, messageId, url, platform, kind, quality, fps
 }
 
 const HELP_TEXT = [
-  'KinoSave - download video dari YouTube, Instagram, atau TikTok.',
+  'KinoSave - download video dari YouTube, Instagram, TikTok, atau Facebook.',
   '',
   'Cara pakai:',
   '/menu  - tampilkan menu tombol',
@@ -651,7 +654,7 @@ const QUICK_MENU = {
 async function sendMenu(chatId) {
   await tg('sendMessage', {
     chat_id: chatId,
-    text: 'KinoSave — pilih menu cepat di bawah ini.\nAtau kirim link YouTube/Instagram/TikTok langsung.',
+    text: 'KinoSave — pilih menu cepat di bawah ini.\nAtau kirim link YouTube/Instagram/TikTok/Facebook langsung.',
     reply_markup: {
       keyboard: [
         [{ text: QUICK_MENU.video }, { text: QUICK_MENU.audio }],
@@ -688,8 +691,8 @@ async function chooseMode(chatId, mode) {
   await tg('sendMessage', {
     chat_id: chatId,
     text: mode === 'audio'
-      ? '🎵 Mode audio dipilih. Silakan kirim link YouTube/Instagram/TikTok.'
-      : '⬇️ Mode video dipilih. Silakan kirim link YouTube/Instagram/TikTok.',
+      ? '🎵 Mode audio dipilih. Silakan kirim link YouTube/Instagram/TikTok/Facebook.'
+      : '⬇️ Mode video dipilih. Silakan kirim link YouTube/Instagram/TikTok/Facebook.',
   })
 }
 
@@ -795,7 +798,7 @@ async function handleMessage(message) {
     }
     const link = extractLink(cmd.arg)
     if (!link) {
-      await tg('sendMessage', { chat_id: chatId, text: 'Link belum didukung. Kirim link YouTube, Instagram, atau TikTok.' })
+      await tg('sendMessage', { chat_id: chatId, text: 'Link belum didukung. Kirim link YouTube, Instagram, TikTok, atau Facebook.' })
       return
     }
     const state = chatState.get(String(chatId))
@@ -819,7 +822,7 @@ async function handleMessage(message) {
   // awaiting link but no link sent
   const state = chatState.get(String(chatId))
   if (state?.awaitingLink) {
-    await tg('sendMessage', { chat_id: chatId, text: 'Kirim link YouTube/Instagram/TikTok untuk melanjutkan.' })
+    await tg('sendMessage', { chat_id: chatId, text: 'Kirim link YouTube/Instagram/TikTok/Facebook untuk melanjutkan.' })
   }
 }
 
@@ -840,8 +843,8 @@ async function handleCallback(query) {
     await tg('sendMessage', {
       chat_id: chatId,
       text: mode === 'audio'
-        ? '🎵 Mode audio dipilih. Silakan kirim link YouTube/Instagram/TikTok.'
-        : '⬇️ Mode video dipilih. Silakan kirim link YouTube/Instagram/TikTok.',
+        ? '🎵 Mode audio dipilih. Silakan kirim link YouTube/Instagram/TikTok/Facebook.'
+        : '⬇️ Mode video dipilih. Silakan kirim link YouTube/Instagram/TikTok/Facebook.',
     })
     return
   }
@@ -987,7 +990,7 @@ const isMain = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(pro
 if (isMain) {
   if (process.argv[2] === '--status') { console.log(buildStatus()); process.exit(0) }
   if (process.argv[2] === '--selftest') {
-    const samples = ['https://youtu.be/dQw4w9WgXcQ', 'https://www.tiktok.com/@x/video/123', 'https://www.instagram.com/reel/abc/']
+    const samples = ['https://youtu.be/dQw4w9WgXcQ', 'https://www.tiktok.com/@x/video/123', 'https://www.instagram.com/reel/abc/', 'https://www.facebook.com/watch/?v=123', 'https://fb.watch/abc/']
     for (const s of samples) console.log(s, '->', JSON.stringify(detectPlatform(s)))
     process.exit(0)
   }

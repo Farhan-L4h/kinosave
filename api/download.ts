@@ -4,6 +4,7 @@ const ALLOWED_HOSTS = new Set([
   'youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be',
   'instagram.com', 'www.instagram.com', 'm.instagram.com', 'instagr.am',
   'tiktok.com', 'www.tiktok.com', 'm.tiktok.com', 'vm.tiktok.com', 'vt.tiktok.com',
+  'facebook.com', 'www.facebook.com', 'm.facebook.com', 'web.facebook.com', 'mbasic.facebook.com', 'fb.watch',
 ])
 const MAX_URL_LENGTH = 2048
 const PROVIDER_TIMEOUT_MS = 500_000
@@ -169,7 +170,7 @@ export default async function handler(request: VercelRequest, response: VercelRe
 
   if (!url || url.length > MAX_URL_LENGTH || !isAllowedSource(url)) {
     log('Validasi URL gagal: URL kosong, terlalu panjang, atau platform tidak didukung.')
-    return json(response, { error: 'URL HTTPS YouTube, TikTok, atau Instagram yang valid wajib diisi.' }, 400)
+    return json(response, { error: 'URL HTTPS YouTube, TikTok, Instagram, atau Facebook yang valid wajib diisi.' }, 400)
   }
 
   log('Validasi URL berhasil.')

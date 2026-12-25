@@ -4,6 +4,7 @@ const ALLOWED_HOSTS = new Set([
   'youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be',
   'instagram.com', 'www.instagram.com', 'm.instagram.com', 'instagr.am',
   'tiktok.com', 'www.tiktok.com', 'm.tiktok.com', 'vm.tiktok.com', 'vt.tiktok.com',
+  'facebook.com', 'www.facebook.com', 'm.facebook.com', 'web.facebook.com', 'mbasic.facebook.com', 'fb.watch',
 ])
 
 function json(response: VercelResponse, body: Record<string, unknown>, status = 200) {
@@ -35,7 +36,7 @@ export default async function handler(request: VercelRequest, response: VercelRe
   if (request.method !== 'POST') return json(response, { error: 'Method tidak didukung.' }, 405)
   const body = (typeof request.body === 'object' && request.body !== null ? request.body : {}) as { url?: unknown }
   const url = typeof body.url === 'string' ? body.url.trim() : ''
-  if (!url || !isAllowedSource(url)) return json(response, { error: 'URL HTTPS YouTube, TikTok, atau Instagram yang valid wajib diisi.' }, 400)
+  if (!url || !isAllowedSource(url)) return json(response, { error: 'URL HTTPS YouTube, TikTok, Instagram, atau Facebook yang valid wajib diisi.' }, 400)
 
   const endpoint = infoEndpoint()
   if (!endpoint) return json(response, { error: 'Downloader belum dikonfigurasi.' }, 503)

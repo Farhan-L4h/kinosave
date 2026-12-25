@@ -43,7 +43,8 @@ const FILE_TTL_MS = 60 * 60 * 1000
 const youtubeHosts = new Set(['youtube.com', 'www.youtube.com', 'm.youtube.com', 'music.youtube.com', 'youtu.be'])
 const instagramHosts = new Set(['instagram.com', 'www.instagram.com', 'm.instagram.com', 'instagr.am'])
 const tiktokHosts = new Set(['tiktok.com', 'www.tiktok.com', 'm.tiktok.com', 'vm.tiktok.com', 'vt.tiktok.com'])
-const allowedHosts = new Set([...youtubeHosts, ...instagramHosts, ...tiktokHosts])
+const facebookHosts = new Set(['facebook.com', 'www.facebook.com', 'm.facebook.com', 'web.facebook.com', 'mbasic.facebook.com', 'fb.watch'])
+const allowedHosts = new Set([...youtubeHosts, ...instagramHosts, ...tiktokHosts, ...facebookHosts])
 const qualities = new Set(['360', '480', '720', '1080', '1440', '2160'])
 
 mkdirSync(downloadDir, { recursive: true })
@@ -133,6 +134,7 @@ function platformOf(value) {
     if (youtubeHosts.has(hostname)) return 'youtube'
     if (instagramHosts.has(hostname)) return 'instagram'
     if (tiktokHosts.has(hostname)) return 'tiktok'
+    if (facebookHosts.has(hostname)) return 'facebook'
     return null
   } catch {
     return null
@@ -147,7 +149,9 @@ function cookieFileFor(platform) {
     ? process.env.INSTAGRAM_COOKIES_FILE?.trim()
     : platform === 'tiktok'
       ? process.env.TIKTOK_COOKIES_FILE?.trim()
-      : process.env.COOKIES_FILE?.trim()
+      : platform === 'facebook'
+        ? process.env.FACEBOOK_COOKIES_FILE?.trim()
+        : process.env.COOKIES_FILE?.trim()
   const chosen = specific || cookiesFile
   return chosen && existsSync(chosen) ? chosen : null
 }
@@ -635,7 +639,7 @@ const server = createServer(async (request, response) => {
       const body = await readBody(request)
       const url = typeof body.url === 'string' ? body.url.trim() : ''
       const platform = platformOf(url)
-      if (!platform) return sendError(response, 400, 'UNSUPPORTED_URL', 'URL HTTPS YouTube, TikTok, atau Instagram yang valid wajib diisi.')
+      if (!platform) return sendError(response, 400, 'UNSUPPORTED_URL', 'URL HTTPS YouTube, TikTok, Instagram, atau Facebook yang valid wajib diisi.')
       const infoArgs = ['--js-runtimes', 'node', '--dump-single-json', '--skip-download', '--no-playlist']
       if (platform === 'youtube') infoArgs.push('--extractor-args', youtubeExtractorArgs(youtubeClientSets[0]))
       infoArgs.push(url)
@@ -742,7 +746,7 @@ const server = createServer(async (request, response) => {
     const requestedFps = Number(body.fps)
     const fps = [24, 25, 30, 48, 50, 60].includes(requestedFps) ? requestedFps : 30
     const platform = platformOf(url)
-    if (!platform) return sendError(response, 400, 'UNSUPPORTED_URL', 'URL HTTPS YouTube, TikTok, atau Instagram yang valid wajib diisi.')
+    if (!platform) return sendError(response, 400, 'UNSUPPORTED_URL', 'URL HTTPS YouTube, TikTok, Instagram, atau Facebook yang valid wajib diisi.')
     if (!allowRate(ip, rateLimitMax)) {
       return sendError(response, 429, 'RATE_LIMITED', 'Terlalu banyak permintaan download. Coba lagi beberapa menit lagi.')
     }

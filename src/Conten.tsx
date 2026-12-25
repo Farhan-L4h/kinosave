@@ -5,7 +5,7 @@ const HISTORY_KEY = 'kinosave_history'
 const MAX_HISTORY = 20
 const TURNSTILE_SITE_KEY = ((import.meta as unknown as { env?: Record<string, string | undefined> }).env?.VITE_TURNSTILE_SITE_KEY || '').trim()
 
-type Platform = 'youtube' | 'tiktok' | 'instagram'
+type Platform = 'youtube' | 'tiktok' | 'instagram' | 'facebook'
 type Format = 'video' | 'audio'
 type Quality = '360' | '480' | '720' | '1080' | '1440' | '2160'
 type Fps = 24 | 25 | 30 | 48 | 50 | 60
@@ -40,6 +40,7 @@ const PLATFORM_LABELS: Record<Platform, string> = {
   youtube: 'YouTube',
   tiktok: 'TikTok',
   instagram: 'Instagram',
+  facebook: 'Facebook',
 }
 
 function detectPlatform(value: string): Platform | null {
@@ -56,6 +57,7 @@ function detectPlatform(value: string): Platform | null {
     }
     if (hostname === 'tiktok.com' || hostname.endsWith('.tiktok.com')) return 'tiktok'
     if (hostname === 'instagram.com' || hostname.endsWith('.instagram.com')) return 'instagram'
+    if (hostname === 'facebook.com' || hostname.endsWith('.facebook.com') || hostname === 'fb.watch' || hostname === 'fb.com' || hostname.endsWith('.fb.com')) return 'facebook'
   } catch {
     return null
   }
@@ -80,7 +82,7 @@ function formatDate(date: string) {
 }
 
 function platformMark(platform: Platform) {
-  return platform === 'youtube' ? 'YT' : platform === 'tiktok' ? 'TK' : 'IG'
+  return platform === 'youtube' ? 'YT' : platform === 'tiktok' ? 'TK' : platform === 'facebook' ? 'FB' : 'IG'
 }
 
 export default function KinoSave() {
@@ -136,7 +138,7 @@ export default function KinoSave() {
       setAvailableQualities([])
       setAvailableFps([])
       setInfoProgress(0)
-      setError('Link tidak valid. Gunakan link HTTPS dari YouTube, TikTok, atau Instagram.')
+      setError('Link tidak valid. Gunakan link HTTPS dari YouTube, TikTok, Instagram, atau Facebook.')
       return
     }
     setError('')
@@ -294,7 +296,7 @@ export default function KinoSave() {
       return
     }
     if (!platform) {
-      setError('Link harus berasal dari YouTube, TikTok, atau Instagram.')
+      setError('Link harus berasal dari YouTube, TikTok, Instagram, atau Facebook.')
       addDebugLog('Validasi gagal: platform link tidak dikenali.')
       return
     }

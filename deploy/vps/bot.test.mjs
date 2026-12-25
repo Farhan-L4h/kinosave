@@ -34,11 +34,14 @@ const bot = await import('./bot.mjs')
 
 test.after(() => rmSync(work, { recursive: true, force: true }))
 
-test('detectPlatform mengenali YouTube, TikTok, Instagram dan menolak host lain', () => {
+test('detectPlatform mengenali YouTube, TikTok, Instagram, Facebook dan menolak host lain', () => {
   assert.equal(bot.detectPlatform('https://youtu.be/abc')?.platform, 'YouTube')
   assert.equal(bot.detectPlatform('https://www.youtube.com/watch?v=abc')?.platform, 'YouTube')
   assert.equal(bot.detectPlatform('https://vt.tiktok.com/xyz/')?.platform, 'TikTok')
   assert.equal(bot.detectPlatform('https://www.instagram.com/reel/abc/')?.platform, 'Instagram')
+  assert.equal(bot.detectPlatform('https://www.facebook.com/watch/?v=123')?.platform, 'Facebook')
+  assert.equal(bot.detectPlatform('https://fb.watch/abc/')?.platform, 'Facebook')
+  assert.equal(bot.detectPlatform('https://m.facebook.com/reel/123')?.platform, 'Facebook')
   assert.equal(bot.detectPlatform('https://example.com/video'), null)
   assert.equal(bot.detectPlatform('http://youtu.be/abc')?.platform, 'YouTube')
 })

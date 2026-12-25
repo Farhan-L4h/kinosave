@@ -1,8 +1,8 @@
 # KinoSave
 
-> **Fast, simple media downloads for YouTube, TikTok, and Instagram.**
+> **Fast, simple media downloads for YouTube, TikTok, Instagram, and Facebook.**
 >
-> Convert a YouTube, TikTok, or Instagram link into a compatible MP4 video or MP3 audio file,
+> Convert a YouTube, TikTok, Instagram, or Facebook link into a compatible MP4 video or MP3 audio file,
 > with the original YouTube title preserved as the filename.
 
 ![KinoSave](https://img.shields.io/badge/KinoSave-YouTube%20Downloader-c1ff24?style=for-the-badge)
@@ -12,7 +12,7 @@
 
 Website: **https://kinosave.han06.web.id** — gratis, tanpa akun, tanpa biaya bulanan.
 
-Bot Telegram: **@KinosaveDownload_bot** (VPS) — menu bubble, pilih resolusi lalu FPS, auto-detect platform (YouTube/Instagram/TikTok).
+Bot Telegram: **@KinosaveDownload_bot** (VPS) — menu bubble, pilih resolusi lalu FPS, auto-detect platform (YouTube/Instagram/TikTok/Facebook).
 
 Dokumen terkait: [PRD.md](./PRD.md) (requirement & runbook) ·
 [BACKEND_GUIDE.md](./BACKEND_GUIDE.md) (detail backend) ·
@@ -28,8 +28,8 @@ Dokumen terkait: [PRD.md](./PRD.md) (requirement & runbook) ·
 - Resolution and FPS discovery before downloading.
 - Async download jobs: the request returns a job id immediately and the UI polls for status, so long videos are not cut off.
 - Loading progress, clear errors, and an optional debug log.
-- URL validation for YouTube, TikTok, and Instagram plus protected downloader API.
-- Web UI accepts YouTube, TikTok, and Instagram links; `/api/info` stays YouTube-only while TikTok/Instagram use default quality options.
+- URL validation for YouTube, TikTok, Instagram, and Facebook plus protected downloader API.
+- Web UI accepts YouTube, TikTok, Instagram, and Facebook links (including `fb.watch`); `/api/info` gives real metadata when available, with default quality options as fallback.
 - Windows desktop launcher that starts the downloader and tunnel automatically while the app is open.
 
 ## Architecture
@@ -237,6 +237,7 @@ LOCAL_DOWNLOAD_API_KEY=<secret key>
 # INFO_RATE_LIMIT_MAX=40
 # INSTAGRAM_COOKIES_FILE=/root/.kinosave/instagram-cookies.txt
 # TIKTOK_COOKIES_FILE=/root/.kinosave/tiktok-cookies.txt
+# FACEBOOK_COOKIES_FILE=/root/.kinosave/facebook-cookies.txt
 ```
 
 Never commit API keys, cookies, or local environment files.
@@ -346,6 +347,18 @@ sempat normal (360-2160p, 30/60 fps), lalu yt-dlp melaporkan `The provided
 YouTube account cookies are no longer valid` (sesi cookies sudah dirotasi).
 Ekspor ulang cookies dari jendela privat baru (lihat aturan Cookies YouTube)
 agar unduhan YouTube stabil.
+
+### Dukungan Facebook (v1.6.2)
+
+- Link Facebook didukung di web (Vercel), bot Telegram, dan provider VPS:
+  `facebook.com` (termasuk `www`, `m`, `web`, `mbasic`) dan `fb.watch`.
+- Facebook memakai cookies biasa (`COOKIES_FILE`, atau `FACEBOOK_COOKIES_FILE`
+  bila diisi) seperti Instagram/TikTok; tidak lewat proksi egress YouTube.
+  Sebagian video publik bisa diunduh tanpa login; video yang butuh login
+  memerlukan cookies Facebook yang valid.
+- `/api/info` dan bot menampilkan resolusi/ukuran asli bila yt-dlp bisa membaca
+  metadata; bila gagal, bot memakai pilihan default 1080/720/480/360.
+- Tes unit bot ditambah untuk deteksi link Facebook (`fb.watch`, `m.facebook.com`).
 
 ### Egress stabil / proksi ISP-residensial (v1.6.0)
 

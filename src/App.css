@@ -104,7 +104,7 @@ select:disabled { color: #777; opacity: .7; }
 .history-list { display: grid; gap: 10px; }
 .history-item { display: grid; grid-template-columns: 34px minmax(0, 1fr) auto; align-items: center; gap: 10px; width: 100%; padding: 11px 0; border: 0; border-bottom: 1px solid var(--line); background: transparent; color: var(--paper); text-align: left; }
 .platform-mark { display: grid; place-items: center; width: 31px; height: 31px; border: 2px solid var(--paper); color: var(--paper); font-size: 9px; font-weight: 900; }
-.platform-mark.youtube { background: #df3b32; }.platform-mark.tiktok { background: #4a4a4a; }.platform-mark.instagram { background: #b45c8e; }
+.platform-mark.youtube { background: #df3b32; }.platform-mark.tiktok { background: #4a4a4a; }.platform-mark.instagram { background: #b45c8e; }.platform-mark.facebook { background: #1877f2; }
 .history-info { min-width: 0; }.history-info strong, .history-info small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }.history-info strong { font-size: 11px; }.history-info small { margin-top: 5px; color: var(--muted); font-size: 10px; }
 .history-date { color: var(--muted); font-size: 9px; white-space: nowrap; }
 .clear-button { margin-top: 22px; border: 0; background: transparent; color: var(--acid); font-size: 10px; font-weight: 900; letter-spacing: .12em; }

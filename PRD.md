@@ -548,6 +548,13 @@ cookies di-dedupe 24 jam. Restart manual lewat `kinosave-ctl restart` /
 - **Cleanup**: laporan harian ke Telegram berisi ukuran downloads, temp bot, log, total `/opt/kinosave`, dan disk bebas.
 - **Autostart & terminal**: hook `/etc/profile.d/kinosave-autostart.sh` + `/etc/bash.bashrc` (VPS tanpa systemd), `kinosave-term` (tmux) untuk sesi persisten, dan `kinosave-ctl restart-api`.
 
+### Update v1.6.2 — dukungan Facebook
+
+- **Platform**: tambah Facebook (`facebook.com`, `www.`, `m.`, `web.`, `mbasic.facebook.com`, `fb.watch`) di web (`api/download.ts`, `api/info.ts`, `src/Conten.tsx`), bot (`bot.mjs`), dan provider (`server.mjs`).
+- **Unduhan**: Facebook diperlakukan seperti Instagram/TikTok: cookies biasa (`COOKIES_FILE`) atau `FACEBOOK_COOKIES_FILE` bila diisi, tanpa proksi egress YouTube. Bila metadata gagal, bot memakai pilihan default 1080/720/480/360 dan web memakai default sosial.
+- **UI**: label platform `Facebook`, penanda riwayat `FB` (warna biru), pesan bantuan/validasi menyebut Facebook.
+- **Tes**: `bot.test.mjs` menguji deteksi `www.facebook.com/watch`, `fb.watch`, `m.facebook.com`.
+
 ### Update v1.6.0 — egress stabil (proksi ISP/residensial) sebagai prioritas
 
 - **Proksi stabil**: provider (`server.mjs`) dan bot (`bot.mjs`) membaca `YOUTUBE_STABLE_PROXY` (satu URL proxy, boleh berisi `user:pass@`) atau file `YOUTUBE_STABLE_PROXY_FILE` (default `/opt/kinosave/youtube-stable-proxy.txt`, satu proksi per baris, disarankan `chmod 600`). Proksi stabil selalu dicoba lebih dulu, lalu proksi publik sebagai cadangan, lalu koneksi langsung.
