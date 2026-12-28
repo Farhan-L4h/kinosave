@@ -218,10 +218,7 @@ function acquireLock(name) {
 }
 
 // ---------- Resource watch ----------
-let lastMemAlert = 0
-
 async function checkResources() {
-  const now = Date.now()
   try {
     const used = DATA_DIRS.reduce((sum, path) => sum + dirBytes(path), 0)
     const pct = STORAGE_LIMIT_BYTES > 0 ? used / STORAGE_LIMIT_BYTES : 0
@@ -232,14 +229,6 @@ async function checkResources() {
     } else if (pct >= 0.75 && !recent('res:disk:75', 12 * 3600 * 1000)) {
       mark('res:disk:75')
       await send(`💾 KinoSave: data ${mb(used)} MB dari batas ${limitGb} GB (${Math.round(pct * 100)}%). Pembersihan otomatis akan mulai menghapus file lama.`)
-    }
-  } catch {}
-  try {
-    const max = Number(readFileSync('/sys/fs/cgroup/memory.max', 'utf8').trim())
-    const cur = Number(readFileSync('/sys/fs/cgroup/memory.current', 'utf8').trim())
-    if (Number.isFinite(max) && max > 0 && cur / max > 0.9 && now - lastMemAlert > 3600 * 1000) {
-      lastMemAlert = now
-      await send(`🧠 KinoSave: pemakaian memori server tinggi (${mb(cur)} MB / ${mb(max)} MB).`)
     }
   } catch {}
 }
@@ -353,7 +342,7 @@ function readCookieNames(path) {
   for (const rawLine of content.split(/\r?\n/)) {
     const line = rawLine.startsWith('#HttpOnly_') ? rawLine.slice('#HttpOnly_'.length) : rawLine
     if (!line || line.startsWith('#')) continue
-    const parts = line.split('	')
+    const parts = line.split('\t')
     names.add(parts.length >= 7 ? parts[5] : parts[0])
   }
   return names
