@@ -4,6 +4,9 @@ import { tmpdir } from 'node:os'
 import { basename, join } from 'node:path'
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
+import { pathToFileURL } from 'node:url'
+
+const isMain = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(process.argv[1]).href
 
 const port = Number(process.env.PORT || 9001)
 const host = process.env.HOST || '127.0.0.1'
@@ -50,7 +53,7 @@ const facebookHosts = new Set(['facebook.com', 'www.facebook.com', 'm.facebook.c
 const allowedHosts = new Set([...youtubeHosts, ...instagramHosts, ...tiktokHosts, ...facebookHosts])
 const qualities = new Set(['360', '480', '720', '1080', '1440', '2160'])
 
-mkdirSync(downloadDir, { recursive: true })
+if (isMain) mkdirSync(downloadDir, { recursive: true })
 setInterval(() => {
   readdir(downloadDir, (readError, files) => {
     if (readError) return
@@ -1215,4 +1218,15 @@ const server = createServer(async (request, response) => {
   }
 })
 
-server.listen(port, host, () => logLine(`Local yt-dlp server listening on http://${host}:${port}`))
+if (isMain) server.listen(port, host, () => logLine(`Local yt-dlp server listening on http://${host}:${port}`))
+
+export {
+  FPS_ALLOWED_VALUES,
+  cookieHeaderFor,
+  readMp4Boxes,
+  mp4Child,
+  mp4Children,
+  parseMp4Fps,
+  fetchMp4Range,
+  probeFormatFps,
+}
