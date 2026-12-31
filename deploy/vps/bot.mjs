@@ -167,7 +167,7 @@ const PLATFORMS = [
 
 const YT_FALLBACK_RES = [2160, 1440, 1080, 720, 480, 360]
 const IG_TT_RES = [1080, 720, 480, 360]
-const FPS_ALLOWED = [24, 25, 30, 48, 50, 60]
+const FPS_ALLOWED = [15, 24, 25, 30, 48, 50, 60]
 const FPS_DEFAULT = [30]
 
 // FPS yang tersedia untuk resolusi terpilih. Jika hanya satu (biasanya 30),

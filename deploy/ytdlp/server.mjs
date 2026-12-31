@@ -179,6 +179,207 @@ function cookieFileFor(platform) {
   return chosen && existsSync(chosen) ? chosen : null
 }
 
+// --- Probe FPS format non-YouTube yang metadata-nya tidak memuat fps ---
+// Ambil hanya beberapa ratus KB pertama (HTTP Range) lalu baca atom moov/moof MP4.
+const FPS_ALLOWED_VALUES = [15, 24, 25, 30, 48, 50, 60]
+
+function cookieHeaderFor(format, platform, host) {
+  const cookieFile = cookieFileFor(platform)
+  if (cookieFile) {
+    try {
+      const pairs = []
+      for (const rawLine of readFileSync(cookieFile, 'utf8').split(/\r?\n/)) {
+        let line = rawLine
+        if (!line) continue
+        if (line.startsWith('#HttpOnly_')) line = line.slice('#HttpOnly_'.length)
+        else if (line.startsWith('#')) continue
+        const parts = line.split('\t')
+        if (parts.length < 7) continue
+        const domain = parts[0].replace(/^\./, '').toLowerCase()
+        if (domain && (host === domain || host.endsWith(`.${domain}`))) pairs.push(`${parts[5]}=${parts[6]}`)
+      }
+      if (pairs.length) return pairs.join('; ')
+    } catch {}
+  }
+  return typeof format.cookies === 'string' ? format.cookies : ''
+}
+
+function readMp4Boxes(buf, start, end) {
+  const boxes = []
+  let off = start
+  while (off + 8 <= end) {
+    let size = buf.readUInt32BE(off)
+    const type = buf.toString('latin1', off + 4, off + 8)
+    let header = 8
+    if (size === 1) {
+      if (off + 16 > end) break
+      size = Number(buf.readBigUInt64BE(off + 8))
+      header = 16
+    } else if (size === 0) {
+      size = end - off
+    }
+    if (size < header || off + size > end) break
+    boxes.push({ type, start: off, end: off + size, bodyStart: off + header, bodyEnd: off + size })
+    off += size
+  }
+  return boxes
+}
+function mp4Child(buf, box, type) {
+  return readMp4Boxes(buf, box.bodyStart, box.bodyEnd).find((item) => item.type === type) || null
+}
+function mp4Children(buf, box, type) {
+  return readMp4Boxes(buf, box.bodyStart, box.bodyEnd).filter((item) => item.type === type)
+}
+
+function parseMp4Fps(buf) {
+  try {
+    const top = readMp4Boxes(buf, 0, buf.length)
+    const moov = top.find((box) => box.type === 'moov')
+    if (!moov) return null
+    const tracks = []
+    for (const trak of mp4Children(buf, moov, 'trak')) {
+      const tkhd = mp4Child(buf, trak, 'tkhd')
+      const mdia = mp4Child(buf, trak, 'mdia')
+      if (!tkhd || !mdia) continue
+      const hdlr = mp4Child(buf, mdia, 'hdlr')
+      const mdhd = mp4Child(buf, mdia, 'mdhd')
+      if (!hdlr || !mdhd || mdhd.bodyStart + 4 > mdhd.bodyEnd) continue
+      const handler = buf.toString('latin1', hdlr.bodyStart + 8, Math.min(hdlr.bodyEnd, hdlr.bodyStart + 12))
+      const tv = buf[tkhd.bodyStart]
+      const trackId = tv === 1 ? buf.readUInt32BE(tkhd.bodyStart + 20) : buf.readUInt32BE(tkhd.bodyStart + 12)
+      const mv = buf[mdhd.bodyStart]
+      const timescale = mv === 1 ? buf.readUInt32BE(mdhd.bodyStart + 20) : buf.readUInt32BE(mdhd.bodyStart + 12)
+      let samples = 0
+      let duration = 0
+      const minf = mp4Child(buf, mdia, 'minf')
+      const stbl = minf ? mp4Child(buf, minf, 'stbl') : null
+      const stts = stbl ? mp4Child(buf, stbl, 'stts') : null
+      if (stts) {
+        const entries = buf.readUInt32BE(stts.bodyStart + 4)
+        for (let i = 0; i < entries; i++) {
+          const count = buf.readUInt32BE(stts.bodyStart + 8 + i * 8)
+          const delta = buf.readUInt32BE(stts.bodyStart + 12 + i * 8)
+          samples += count
+          duration += count * delta
+        }
+      }
+      tracks.push({ handler, trackId, timescale, samples, duration })
+    }
+    const video = tracks.find((item) => item.handler === 'vide')
+    if (!video || !video.timescale) return null
+    if (video.samples > 0 && video.duration > 0) return (video.samples * video.timescale) / video.duration
+    const mvex = mp4Child(buf, moov, 'mvex')
+    let trexDuration = 0
+    if (mvex) {
+      const trex = mp4Children(buf, mvex, 'trex').find((box) => buf.readUInt32BE(box.bodyStart + 4) === video.trackId)
+      if (trex) trexDuration = buf.readUInt32BE(trex.bodyStart + 12)
+    }
+    for (const moof of top.filter((box) => box.type === 'moof')) {
+      for (const traf of mp4Children(buf, moof, 'traf')) {
+        const tfhd = mp4Child(buf, traf, 'tfhd')
+        if (!tfhd || buf.readUInt32BE(tfhd.bodyStart + 4) !== video.trackId) continue
+        const tfFlags = buf.readUIntBE(tfhd.bodyStart + 1, 3)
+        let p = tfhd.bodyStart + 8
+        if (tfFlags & 0x1) p += 8
+        if (tfFlags & 0x2) p += 4
+        let defaultDuration = 0
+        if (tfFlags & 0x8) defaultDuration = buf.readUInt32BE(p)
+        if (!defaultDuration) defaultDuration = trexDuration
+        for (const trun of mp4Children(buf, traf, 'trun')) {
+          const trFlags = buf.readUIntBE(trun.bodyStart + 1, 3)
+          const count = buf.readUInt32BE(trun.bodyStart + 4)
+          let q = trun.bodyStart + 8
+          if (trFlags & 0x1) q += 4
+          if (trFlags & 0x4) q += 4
+          if (trFlags & 0x100) {
+            let total = 0
+            for (let i = 0; i < count; i++) {
+              total += buf.readUInt32BE(q)
+              q += 4
+              if (trFlags & 0x200) q += 4
+              if (trFlags & 0x400) q += 4
+              if (trFlags & 0x800) q += 4
+            }
+            if (total > 0) return (count * video.timescale) / total
+          } else if (defaultDuration > 0) {
+            return video.timescale / defaultDuration
+          }
+        }
+      }
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+async function fetchMp4Range(url, headers, start, end, timeoutMs = 5000) {
+  const controller = new AbortController()
+  const timer = setTimeout(() => controller.abort(), timeoutMs)
+  try {
+    const res = await fetch(url, { headers: { ...headers, Range: `bytes=${start}-${end}` }, signal: controller.signal })
+    if (res.status !== 206) {
+      try { await res.body?.cancel() } catch {}
+      return null
+    }
+    const buf = Buffer.from(await res.arrayBuffer())
+    const total = Number(res.headers.get('content-range')?.split('/')[1] || 0) || null
+    return { buf, total }
+  } catch {
+    return null
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function probeFormatFps(format, platform) {
+  const url = typeof format.url === 'string' ? format.url : ''
+  if (!/^https?:\/\//i.test(url)) return null
+  if (format.protocol && !/^https?$/i.test(String(format.protocol))) return null
+  let host = ''
+  try { host = new URL(url).hostname.toLowerCase() } catch { return null }
+  const headers = { ...(format.http_headers || {}) }
+  const cookie = cookieHeaderFor(format, platform, host)
+  if (cookie) headers.Cookie = cookie
+  const head = await fetchMp4Range(url, headers, 0, 262143)
+  if (head?.buf?.length) {
+    const fromHead = parseMp4Fps(head.buf)
+    if (fromHead != null) return fromHead
+    const total = head.total
+    if (total) {
+      let off = 0
+      for (let i = 0; i < 64 && off + 8 <= total; i++) {
+        let headerBuf
+        if (off + 16 <= head.buf.length) headerBuf = head.buf.subarray(off, off + 16)
+        else {
+          const part = await fetchMp4Range(url, headers, off, Math.min(total - 1, off + 15), 5000)
+          if (!part?.buf?.length || part.buf.length < 8) return null
+          headerBuf = part.buf
+        }
+        let size = headerBuf.readUInt32BE(0)
+        const type = headerBuf.toString('latin1', 4, 8)
+        let headerLen = 8
+        if (size === 1) {
+          if (headerBuf.length < 16) return null
+          size = Number(headerBuf.readBigUInt64BE(8))
+          headerLen = 16
+        } else if (size === 0) {
+          size = total - off
+        }
+        if (size < headerLen || off + size > total) return null
+        if (type === 'moov') {
+          if (size > 4 * 1024 * 1024) return null
+          const rangeEnd = Math.min(total - 1, off + size - 1 + 131071)
+          const moovRange = await fetchMp4Range(url, headers, off, rangeEnd, 5000)
+          return moovRange?.buf?.length ? parseMp4Fps(moovRange.buf) : null
+        }
+        off += size
+      }
+    }
+  }
+  return null
+}
+
 // Client web_safari memberi format HLS (m3u8) sampai 1080p dengan PO token;
 // tv dipakai sebagai cadangan. fetch_pot=always memaksa token diambil dari provider.
 const youtubeClientSets = [
@@ -874,8 +1075,9 @@ const server = createServer(async (request, response) => {
         return snapQuality(raw)
       }
       // FPS yang benar-benar tersedia per resolusi (di-snap seperti resolusi).
-      const FPS_ALLOWED = [24, 25, 30, 48, 50, 60]
-      const fpsMap = {}
+      const FPS_ALLOWED = FPS_ALLOWED_VALUES
+      const fpsMap
+ = {}
       for (const item of formats) {
         if (!item.vcodec || item.vcodec === 'none' || !item.fps) continue
         const q = snappedHeight(item)
@@ -889,6 +1091,31 @@ const server = createServer(async (request, response) => {
         const rounded = Math.round(Number(info.fps))
         if (FPS_ALLOWED.includes(rounded)) {
           for (const res of resolutions) fpsMap[res] = new Set([rounded])
+        }
+      }
+      // TikTok/Instagram tidak mengisi fps di metadata yt-dlp; probe MP4 via HTTP Range.
+      if (platform !== 'youtube') {
+        const missingRes = resolutions.filter((res) => !fpsMap[res] || !fpsMap[res].size)
+        if (missingRes.length) {
+          const probed = await Promise.all(missingRes.map(async (res) => {
+            const candidates = formats
+              .filter((item) => item.vcodec && item.vcodec !== 'none' && item.url && snappedHeight(item) === Number(res))
+              .filter((item) => !item.protocol || /^https?$/i.test(String(item.protocol)))
+              .sort((a, b) => (Number(b.tbr) || Number(b.vbr) || 0) - (Number(a.tbr) || Number(a.vbr) || 0))
+            for (const item of candidates.slice(0, 2)) {
+              const value = await probeFormatFps(item, platform)
+              if (!Number.isFinite(value) || value <= 0) continue
+              const rounded = Math.round(value)
+              if (FPS_ALLOWED.includes(rounded)) return [res, rounded]
+            }
+            return null
+          }))
+          for (const entry of probed) {
+            if (!entry) continue
+            const [res, rounded] = entry
+            if (!fpsMap[res]) fpsMap[res] = new Set()
+            fpsMap[res].add(rounded)
+          }
         }
       }
       const fpsByRes = {}
