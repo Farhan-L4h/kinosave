@@ -392,6 +392,9 @@ function classifyError(raw) {
   if (/sign in to confirm|not a bot|confirm you.re not a bot/i.test(message)) {
     return { code: 'BOT_CHECK', error: 'YouTube meminta verifikasi bot. Coba lagi beberapa saat atau pakai link lain.' }
   }
+  if (/AUDIO_MISSING/i.test(message)) {
+    return { code: 'AUDIO_MISSING', error: 'File hasil tidak berisi audio. Coba lagi beberapa saat atau pilih resolusi lain.' }
+  }
   if (/file terlalu besar/i.test(message)) {
     return { code: 'FILE_TOO_LARGE', error: 'File terlalu besar untuk diunduh di server ini.' }
   }
@@ -640,9 +643,11 @@ async function runDownload({ url, platform, quality, fps, format, outputTemplate
     args.push('--extractor-args', youtubeExtractorArgs(youtubeClientSets[0]))
   }
   if (format === 'audio') {
+    args.push('--format', 'bestaudio/best[acodec!=none]')
     args.push('--extract-audio', '--audio-format', 'mp3', '--audio-quality', '128K')
   } else {
-    args.push('--format', `bestvideo[height<=${quality}][fps<=${fps}]+bestaudio/best[height<=${quality}][fps<=${fps}]/best[height<=${quality}]/best`, '--merge-output-format', 'mp4')
+    // Jangan pernah jatuh ke format tanpa audio: semua fallback wajib punya acodec.
+    args.push('--format', `bestvideo[height<=${quality}][fps<=${fps}]+bestaudio/best[height<=${quality}][fps<=${fps}][acodec!=none]/bestvideo[height<=${quality}]+bestaudio/best[height<=${quality}][acodec!=none]`, '--merge-output-format', 'mp4')
     // Pilih H.264/AAC (mp4) lebih dulu agar sumber dengan fps yang cocok
     // bisa di-remux tanpa transcode; resolusi dan fps tetap prioritas utama.
     args.push('--format-sort', 'res,fps,vcodec:h264,acodec:m4a,proto')
@@ -658,8 +663,22 @@ async function runDownload({ url, platform, quality, fps, format, outputTemplate
     unlink(sourcePath, () => {})
     throw new Error('File terlalu besar untuk diunduh di server ini.')
   }
+  const ensureAudio = async (path) => {
+    const probeRaw = await runCommand('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_type', '-of', 'json', path])
+    let probe = {}
+    try { probe = JSON.parse(probeRaw) } catch {}
+    const streams = Array.isArray(probe.streams) ? probe.streams : []
+    const hasAudio = streams.some((item) => item.codec_type === 'audio')
+    const hasVideo = streams.some((item) => item.codec_type === 'video')
+    if (!hasAudio || (format !== 'audio' && !hasVideo)) {
+      unlink(path, () => {})
+      throw new Error('AUDIO_MISSING: file hasil download tidak berisi audio atau video lengkap')
+    }
+  }
+  await ensureAudio(sourcePath)
   if (format === 'audio') {
     await new Promise((resolve, reject) => rename(sourcePath, outputPath, (error) => error ? reject(error) : resolve()))
+    await ensureAudio(outputPath)
     onProgress(98)
     return { title, fps: null }
   }
@@ -702,6 +721,7 @@ async function runDownload({ url, platform, quality, fps, format, outputTemplate
     ])
   }
   unlink(sourcePath, () => {})
+  await ensureAudio(outputPath)
   if (statSync(outputPath).size > maxFileBytes) {
     unlink(outputPath, () => {})
     throw new Error('File terlalu besar untuk diunduh di server ini.')
@@ -881,7 +901,14 @@ const server = createServer(async (request, response) => {
         if (videoBytes > 0) sizes[res] = Math.round(((videoBytes + audioBytes) / (1024 * 1024)) * 10) / 10
       }
       const duration = durationSec > 0 ? Math.round(durationSec) : undefined
-      const payload = { title: safeFileTitle(info.title || ''), resolutions, fps, platform, sizes, duration }
+      const hasAudio = formats.some((item) => item.acodec && item.acodec !== 'none') || Boolean(info.acodec && info.acodec !== 'none')
+      const extractSong = (text) => {
+        const src = String(text || '')
+        const m = src.match(/(?:^|\n)\s*(?:song|music|audio|lagu)\s*[:=-]\s*([^\n]+)/i)
+        if (!m) return ''
+        return m[1].trim().replace(/^["']|["']$/g, '').slice(0, 120)
+      }
+      const payload = { title: safeFileTitle(info.title || ''), resolutions, fps, platform, sizes, duration, hasAudio, song: extractSong(info.description || '') }
       writeInfoCache(url, payload)
       return send(response, 200, payload)
     } catch (error) {

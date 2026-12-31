@@ -340,6 +340,17 @@ function run(command, args, timeoutMs) {
   })
 }
 
+async function assertHasAudio(file, kind) {
+  const { stdout } = await run('ffprobe', ['-v', 'error', '-show_entries', 'stream=codec_type', '-of', 'json', file], 30000)
+  let streams = []
+  try { streams = JSON.parse(stdout).streams || [] } catch {}
+  const hasAudio = streams.some((item) => item.codec_type === 'audio')
+  const hasVideo = streams.some((item) => item.codec_type === 'video')
+  if (!hasAudio || (kind !== 'audio' && !hasVideo)) {
+    throw new Error('AUDIO_MISSING: file hasil download tidak berisi audio atau video lengkap')
+  }
+}
+
 function dirBytes(path) {
   let total = 0
   let entries
@@ -362,16 +373,26 @@ function storageFull() {
   return storageUsedBytes() >= STORAGE_LIMIT_BYTES * (STORAGE_GUARD_PCT / 100)
 }
 
-function buildFormatArgs(kind, quality, fps) {
+function buildFormatArgs(kind, quality, fps, muted = false) {
   if (kind === 'audio') {
     const bitrate = Number(quality) || 128
-    return ['-x', '--audio-format', 'mp3', '--audio-quality', `${bitrate}K`]
+    return ['-f', 'bestaudio/best[acodec!=none]', '-x', '--audio-format', 'mp3', '--audio-quality', `${bitrate}K`]
   }
   const height = quality === 'best' ? 1080 : Number(quality) || 720
   const f = Number(fps) || 30
+  if (muted) {
+    // Video yang dimute Instagram tidak punya stream audio: unduh video saja, lagu ditambahkan terpisah.
+    return [
+      '-f', `bestvideo[height<=${height}][fps<=${f}]/best[height<=${height}][fps<=${f}]/best[height<=${height}]/bestvideo/best`,
+      '--merge-output-format', 'mp4',
+      '--postprocessor-args', `VideoConvertor:-r ${f}`,
+    ]
+  }
+  // Jangan pernah jatuh ke format tanpa audio: semua fallback wajib punya acodec.
   return [
-    '-f', `bestvideo[height<=${height}][fps<=${f}]+bestaudio/best[height<=${height}][fps<=${f}]/best[height<=${height}]/best`,
+    '-f', `bestvideo[height<=${height}][fps<=${f}]+bestaudio/best[height<=${height}][fps<=${f}][acodec!=none]/bestvideo[height<=${height}]+bestaudio/best[height<=${height}][acodec!=none]`,
     '--merge-output-format', 'mp4',
+    '--format-sort', 'res,fps,vcodec:h264,acodec:m4a,proto',
     '--postprocessor-args', `VideoConvertor:-r ${f}`,
   ]
 }
@@ -388,7 +409,7 @@ async function fetchMediaInfo(url) {
   return data
 }
 
-async function downloadMedia({ dir, url, kind, quality, platform, fps }) {
+async function downloadMedia({ dir, url, kind, quality, platform, fps, song }) {
   const isYouTube = platform === 'YouTube'
   const common = [
     '--no-playlist', '--no-progress', '--no-warnings', '--newline',
@@ -398,7 +419,7 @@ async function downloadMedia({ dir, url, kind, quality, platform, fps }) {
     '--print', 'after_move:%(title)s',
     '--print', 'after_move:%(filepath)s',
   ]
-  const formatArgs = buildFormatArgs(kind, quality, fps)
+  const formatArgs = buildFormatArgs(kind, quality, fps, Boolean(song))
   const commonArgs = [...common]
   if (isYouTube) commonArgs.push('--match-filter', `duration <= ${MAX_DURATION_SEC}`)
   // Cookies hanya untuk Instagram/TikTok/Facebook. YouTube memakai PO token (tanpa cookies)
@@ -476,17 +497,35 @@ async function downloadMedia({ dir, url, kind, quality, platform, fps }) {
     candidates.sort((a, b) => statSync(join(dir, b)).size - statSync(join(dir, a)).size)
     file = join(dir, candidates[0])
   }
+  if (song) {
+    const songDir = join(dir, 'song')
+    mkdirSync(songDir, { recursive: true })
+    await run(YTDLP_BIN, ['--no-playlist', '--no-progress', '--no-warnings', '--socket-timeout', '20', '--retries', '3', '-f', 'bestaudio/best', '-o', join(songDir, 'song.%(ext)s'), `scsearch1:${song}`], JOB_TIMEOUT_MS)
+    const songName = readdirSync(songDir).find((name) => !name.endsWith('.part') && !name.endsWith('.ytdl'))
+    if (!songName) throw new Error(`Lagu "${song}" tidak ditemukan di SoundCloud.`)
+    const merged = join(dir, 'video-with-song.mp4')
+    await run('ffmpeg', ['-y', '-loglevel', 'error', '-i', file, '-i', join(songDir, songName), '-map', '0:v:0', '-map', '1:a:0', '-c:v', 'libx264', '-preset', 'veryfast', '-crf', '23', '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k', '-shortest', '-movflags', '+faststart', merged], JOB_TIMEOUT_MS)
+    file = merged
+  }
+  await assertHasAudio(file, kind)
   return { file, title: safeTitle(title) }
 }
 
-function friendlyError(message) {
+function friendlyError(message, platform) {
   if (/RATE_LIMIT_CHAT/i.test(message)) return `Batas unduhan per jam tercapai (maksimal ${BOT_HOURLY_LIMIT}/jam). Coba lagi nanti.`
   if (/DISK_FULL/i.test(message)) return 'Penyimpanan server KinoSave hampir penuh. Coba lagi nanti.'
   if (/ruang disk server|penyimpanan server penuh|ENOSPC|No space left on device|Could not create temporary directory|Failed to extract/i.test(message)) return 'Ruang disk server sedang penuh. Coba lagi beberapa saat.'
   if (/ip address is blocked|blocked from accessing/i.test(message)) return 'Platform memblokir server ini untuk post tersebut. Coba pakai link lain.'
   if (/no video|tidak berisi video/i.test(message)) return 'Post ini tidak berisi video yang bisa diunduh.'
   if (/TIMEOUT/i.test(message)) return 'Download terlalu lama dan dihentikan.'
-  if (/Requested format is not available/i.test(message)) return 'Format tidak tersedia di server. Coba resolusi lain atau pilih Audio MP3.'
+  if (/AUDIO_MISSING/i.test(message)) {
+    if (/instagram/i.test(String(platform || ''))) return 'Instagram mematikan audio video ini karena lisensi musik atau audio aslinya tidak tersedia. Video beraudio tidak bisa diunduh dari link ini.'
+    return 'File hasil tidak berisi audio. Coba lagi beberapa saat atau pilih resolusi lain.'
+  }
+  if (/Requested format is not available/i.test(message)) {
+    if (/instagram/i.test(String(platform || ''))) return 'Instagram mematikan audio video ini karena lisensi musik atau audio aslinya tidak tersedia. Video beraudio tidak bisa diunduh dari link ini.'
+    return 'Format tidak tersedia di server. Coba resolusi lain atau pilih Audio MP3.'
+  }
   if (/sign in to confirm|not a bot|403/i.test(message)) return 'YouTube menolak permintaan dari server ini (verifikasi bot). Coba lagi beberapa saat atau pakai link lain.'
   if (/match filter|duration/i.test(message)) return `Video terlalu panjang (maksimal ${Math.round(MAX_DURATION_SEC / 60)} menit).`
   if (/Unsupported URL/i.test(message)) return 'Link tidak didukung.'
@@ -544,7 +583,7 @@ function allowChatDownload(chatId, now = Date.now()) {
   return true
 }
 
-async function processJob({ chatId, messageId, url, platform, kind, quality, fps, title }) {
+async function processJob({ chatId, messageId, url, platform, kind, quality, fps, title, song }) {
   const edit = (text) => tg('editMessageText', { chat_id: chatId, message_id: messageId, text, disable_web_page_preview: true }).catch(() => {})
   const dir = join(TMP_ROOT, randomBytes(6).toString('hex'))
   activeJobDirs.add(dir)
@@ -555,7 +594,7 @@ async function processJob({ chatId, messageId, url, platform, kind, quality, fps
     mkdirSync(dir, { recursive: true })
     await edit('⏳ Mengunduh...')
     const startedAt = Date.now()
-    const media = await downloadMedia({ dir, url, kind, quality, platform, fps })
+    const media = await downloadMedia({ dir, url, kind, quality, platform, fps, song })
     const size = statSync(media.file).size
     if (size > MAX_UPLOAD_BYTES) {
       await edit(`⚠️ File ${mb(size)} MB melebihi batas bot Telegram (50 MB). Coba resolusi lebih rendah atau pilih Audio MP3.`)
@@ -585,7 +624,7 @@ async function processJob({ chatId, messageId, url, platform, kind, quality, fps
   } catch (error) {
     log('job error:', error?.stack || error)
     setErrorMsg(chatId, messageId)
-    await edit(`❌ ${friendlyError(String(error?.message || error))}\n\nKetik /retry untuk coba lagi.`)
+    await edit(`❌ ${friendlyError(String(error?.message || error), platform)}\n\nKetik /retry untuk coba lagi.`)
   } finally {
     activeJobDirs.delete(dir)
     rmSync(dir, { recursive: true, force: true })
@@ -798,8 +837,12 @@ async function handleLink(chatId, link, mode) {
   let fpsList = FPS_DEFAULT
   let sizes = null
   let duration = null
+  let hasAudio = true
+  let song = ''
   try {
     const info = await fetchMediaInfo(link.url)
+    if (info.hasAudio === false) hasAudio = false
+    if (typeof info.song === 'string') song = info.song.trim()
     if (info.title) title = info.title
     if (Array.isArray(info.resolutions) && info.resolutions.length) resolutions = info.resolutions.map((v) => Number(v)).filter(Boolean)
     if (Array.isArray(info.fps) && info.fps.length) {
@@ -811,6 +854,45 @@ async function handleLink(chatId, link, mode) {
     if (Number.isFinite(d) && d > 0) duration = d
   } catch (error) {
     log('info gagal:', error?.message || error)
+  }
+  if (!hasAudio) {
+    if (!song) {
+      await tg('sendMessage', {
+        chat_id: chatId,
+        text: `❌ Audio tidak tersedia untuk video ${link.platform} ini.\n\n${link.platform} mematikan audio video ini karena lisensi musik atau audio aslinya tidak tersedia, jadi tidak ada file beraudio yang bisa diunduh.\n\nCoba link lain, atau kirim ulang link ini nanti bila audionya sudah aktif kembali.`,
+        disable_web_page_preview: true,
+      })
+      return
+    }
+    const fixToken = createToken()
+    const fixRes = Array.isArray(resolutions) && resolutions.length ? Math.max(...resolutions) : 720
+    pending.set(fixToken, {
+      url: link.url,
+      platform: link.platform,
+      chatId: String(chatId),
+      kind: 'video',
+      title: safeTitle(title),
+      resolutions,
+      fpsList: fpsList.length ? fpsList : FPS_DEFAULT,
+      sizes,
+      duration,
+      song,
+      quality: String(fixRes),
+      fps: 30,
+      createdAt: Date.now(),
+    })
+    await tg('sendMessage', {
+      chat_id: chatId,
+      text: `⚠ Audio video ${link.platform} ini dimatikan oleh ${link.platform} karena lisensi musik, jadi file aslinya tidak punya suara.\n\n🎵 Lagu di caption: ${song}\n\nBot bisa ambil lagu itu dari SoundCloud lalu menggabungkannya ke video. Posisi lagu bisa berbeda dari video aslinya.`,
+      disable_web_page_preview: true,
+      reply_markup: {
+        inline_keyboard: [
+          [{ text: '🎵 Tambahkan lagu dari caption', callback_data: `kdl|fix|${fixToken}` }],
+          [{ text: '❌ Batal', callback_data: 'kdl|cancel' }],
+        ],
+      },
+    })
+    return
   }
   const token = createToken()
   pending.set(token, {
@@ -1026,6 +1108,20 @@ async function handleCallback(query) {
     pending.delete(token)
     await tg('editMessageText', { chat_id: chatId, message_id: messageId, text: `🕒 Masuk antrean posisi ${queuePosition()}... (${item.quality}p ${fps}fps)` }).catch(() => {})
     enqueue(() => processJob({ chatId, messageId, url: item.url, platform: item.platform, kind: 'video', quality: item.quality, fps: item.fps, title: item.title }))
+    return
+  }
+
+  if (action === 'fix') {
+    if (parts.length < 3) return
+    const token = parts[2]
+    const item = pending.get(token)
+    if (!item) {
+      await tg('editMessageText', { chat_id: chatId, message_id: messageId, text: '⌛ Sesi sudah kedaluwarsa. Kirim ulang link.' }).catch(() => {})
+      return
+    }
+    pending.delete(token)
+    await tg('editMessageText', { chat_id: chatId, message_id: messageId, text: `🕒 Masuk antrean posisi ${queuePosition()}... (${item.quality}p + lagu caption)` }).catch(() => {})
+    enqueue(() => processJob({ chatId, messageId, url: item.url, platform: item.platform, kind: 'video', quality: item.quality, fps: item.fps, title: item.title, song: item.song }))
     return
   }
 
