@@ -1,0 +1,69 @@
+name: fps-dynamic
+on:
+  push:
+    paths:
+      - .github/workflows/fps-dynamic.yml
+permissions:
+  contents: write
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply patch and push
+        run: |
+          base64 -d <<'B64' | gunzip > /tmp/fps.patch
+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
+B64
+          git apply /tmp/fps.patch
+          rm -f .github/workflows/fps-dynamic.yml
+          node --check deploy/vps/bot.mjs
+          node --check deploy/ytdlp/server.mjs
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "feat(bot): pilihan FPS dinamis per resolusi"
+          git push
