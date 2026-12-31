@@ -856,13 +856,6 @@ const server = createServer(async (request, response) => {
       }
       const resolutions = [...new Set(heights.map(snapQuality).filter(Boolean).map(String))]
         .sort((a, b) => Number(a) - Number(b))
-      const fpsList = formats
-        .filter((item) => item.vcodec && item.vcodec !== 'none' && item.fps)
-        .map((item) => Math.round(Number(item.fps)))
-      if (!fpsList.length && info.fps) fpsList.push(Math.round(Number(info.fps)))
-      const fps = [...new Set(fpsList)]
-        .filter((value) => [24, 25, 30, 48, 50, 60].includes(value))
-        .sort((a, b) => a - b)
       if (!resolutions.length) {
         return sendError(response, 422, 'NO_VIDEO', 'Post ini tidak berisi video yang bisa diunduh.')
       }
@@ -880,6 +873,30 @@ const server = createServer(async (request, response) => {
         const raw = w && h ? Math.min(w, h) : (h || w)
         return snapQuality(raw)
       }
+      // FPS yang benar-benar tersedia per resolusi (di-snap seperti resolusi).
+      const FPS_ALLOWED = [24, 25, 30, 48, 50, 60]
+      const fpsMap = {}
+      for (const item of formats) {
+        if (!item.vcodec || item.vcodec === 'none' || !item.fps) continue
+        const q = snappedHeight(item)
+        const rounded = Math.round(Number(item.fps))
+        if (!q || !FPS_ALLOWED.includes(rounded)) continue
+        const key = String(q)
+        if (!fpsMap[key]) fpsMap[key] = new Set()
+        fpsMap[key].add(rounded)
+      }
+      if (!Object.keys(fpsMap).length && info.fps) {
+        const rounded = Math.round(Number(info.fps))
+        if (FPS_ALLOWED.includes(rounded)) {
+          for (const res of resolutions) fpsMap[res] = new Set([rounded])
+        }
+      }
+      const fpsByRes = {}
+      for (const res of resolutions) {
+        const values = fpsMap[res] ? [...fpsMap[res]].sort((a, b) => a - b) : []
+        if (values.length) fpsByRes[res] = values
+      }
+      const fps = [...new Set(Object.values(fpsByRes).flat())].sort((a, b) => a - b)
       const audioBytes = formats
         .filter((item) => item.acodec && item.acodec !== 'none' && (!item.vcodec || item.vcodec === 'none'))
         .map(estimateBytes)
@@ -908,7 +925,7 @@ const server = createServer(async (request, response) => {
         if (!m) return ''
         return m[1].trim().replace(/^["']|["']$/g, '').slice(0, 120)
       }
-      const payload = { title: safeFileTitle(info.title || ''), resolutions, fps, platform, sizes, duration, hasAudio, song: extractSong(info.description || '') }
+      const payload = { title: safeFileTitle(info.title || ''), resolutions, fps, fpsByRes, platform, sizes, duration, hasAudio, song: extractSong(info.description || '') }
       writeInfoCache(url, payload)
       return send(response, 200, payload)
     } catch (error) {

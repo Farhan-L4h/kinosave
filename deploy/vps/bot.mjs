@@ -167,7 +167,19 @@ const PLATFORMS = [
 
 const YT_FALLBACK_RES = [2160, 1440, 1080, 720, 480, 360]
 const IG_TT_RES = [1080, 720, 480, 360]
-const FPS_DEFAULT = [60, 30]
+const FPS_ALLOWED = [24, 25, 30, 48, 50, 60]
+const FPS_DEFAULT = [30]
+
+// FPS yang tersedia untuk resolusi terpilih. Jika hanya satu (biasanya 30),
+// bot memakai FPS itu tanpa menampilkan pilihan.
+function pickFpsList(item, height) {
+  const byRes = item?.fpsByRes && typeof item.fpsByRes === 'object' ? item.fpsByRes : null
+  const key = height != null ? String(height) : ''
+  let raw = byRes && key && Array.isArray(byRes[key]) ? byRes[key] : null
+  if (!raw && !byRes && Array.isArray(item?.fpsList)) raw = item.fpsList
+  const list = [...new Set((raw || []).map((v) => Number(v)).filter((v) => FPS_ALLOWED.includes(v)))].sort((a, b) => b - a)
+  return list.length ? list : [FPS_DEFAULT[0]]
+}
 const AUDIO_BITRATES = [320, 192, 128]
 
 function log(...args) { console.log(new Date().toISOString(), ...args.map((arg) => (typeof arg === 'string' ? maskProxy(arg) : arg))) }
@@ -835,6 +847,7 @@ async function handleLink(chatId, link, mode) {
   let title = link.platform
   let resolutions = mode === 'audio' ? AUDIO_BITRATES : (link.platform === 'YouTube' ? YT_FALLBACK_RES : IG_TT_RES)
   let fpsList = FPS_DEFAULT
+  let fpsByRes = null
   let sizes = null
   let duration = null
   let hasAudio = true
@@ -846,9 +859,10 @@ async function handleLink(chatId, link, mode) {
     if (info.title) title = info.title
     if (Array.isArray(info.resolutions) && info.resolutions.length) resolutions = info.resolutions.map((v) => Number(v)).filter(Boolean)
     if (Array.isArray(info.fps) && info.fps.length) {
-      const detected = info.fps.map((v) => Number(v)).filter((v) => [24, 25, 30, 48, 50, 60].includes(v))
+      const detected = info.fps.map((v) => Number(v)).filter((v) => FPS_ALLOWED.includes(v))
       if (detected.length) fpsList = detected
     }
+    if (info.fpsByRes && typeof info.fpsByRes === 'object') fpsByRes = info.fpsByRes
     if (info.sizes && typeof info.sizes === 'object') sizes = info.sizes
     const d = Number(info.duration)
     if (Number.isFinite(d) && d > 0) duration = d
@@ -873,12 +887,13 @@ async function handleLink(chatId, link, mode) {
       kind: 'video',
       title: safeTitle(title),
       resolutions,
-      fpsList: fpsList.length ? fpsList : FPS_DEFAULT,
+      fpsList,
+      fpsByRes,
       sizes,
       duration,
       song,
       quality: String(fixRes),
-      fps: 30,
+      fps: pickFpsList({ fpsByRes, fpsList }, fixRes)[0],
       createdAt: Date.now(),
     })
     await tg('sendMessage', {
@@ -902,7 +917,8 @@ async function handleLink(chatId, link, mode) {
     kind: mode === 'audio' ? 'audio' : 'video',
     title: safeTitle(title),
     resolutions,
-    fpsList: fpsList.length ? fpsList : FPS_DEFAULT,
+    fpsList,
+    fpsByRes,
     sizes,
     duration,
     createdAt: Date.now(),
@@ -1076,13 +1092,24 @@ async function handleCallback(query) {
       return
     }
     item.quality = height
+    const fpsList = pickFpsList(item, height)
+    if (fpsList.length <= 1) {
+      const autoFps = fpsList[0]
+      pending.delete(token)
+      await tg('editMessageText', {
+        chat_id: chatId,
+        message_id: messageId,
+        text: `🕒 Masuk antrean posisi ${queuePosition()}... (${height}p ${autoFps}fps)`,
+      }).catch(() => {})
+      enqueue(() => processJob({ chatId, messageId, url: item.url, platform: item.platform, kind: 'video', quality: item.quality, fps: autoFps, title: item.title }))
+      return
+    }
     await tg('editMessageText', {
       chat_id: chatId,
       message_id: messageId,
       text: `🎞️ ${item.platform}\n${item.title}\n\n✅ Resolusi: ${height}p`,
       disable_web_page_preview: true,
     }).catch(() => {})
-    const fpsList = item.fpsList && item.fpsList.length ? item.fpsList : FPS_DEFAULT
     const buttons = chunkButtons(fpsList.map((f) => ({ text: `${f} fps`, callback_data: `kdl|fps|${token}|${f}` })), 3)
     buttons.push([{ text: '❌ Batal', callback_data: 'kdl|cancel' }])
     const estLine = sizesEst(item, height)
@@ -1121,7 +1148,7 @@ async function handleCallback(query) {
     }
     pending.delete(token)
     await tg('editMessageText', { chat_id: chatId, message_id: messageId, text: `🕒 Masuk antrean posisi ${queuePosition()}... (${item.quality}p + lagu caption)` }).catch(() => {})
-    enqueue(() => processJob({ chatId, messageId, url: item.url, platform: item.platform, kind: 'video', quality: item.quality, fps: item.fps, title: item.title, song: item.song }))
+    enqueue(() => processJob({ chatId, messageId, url: item.url, platform: item.platform, kind: 'video', quality: item.quality, fps: item.fps || pickFpsList(item, item.quality)[0], title: item.title, song: item.song }))
     return
   }
 
