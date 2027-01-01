@@ -1,0 +1,152 @@
+# sync-id: 2027-01-01T11:40:11.461972200Z
+# message: feat: uji unduhan Telegram dan pantau YouTube 24 jam
+
+diff --git a/deploy/vps/bot.mjs b/deploy/vps/bot.mjs
+index 462eefc..ab64f95 100644
+--- a/deploy/vps/bot.mjs
++++ b/deploy/vps/bot.mjs
+@@ -1272,11 +1272,33 @@ function resetYtProxyCooldown() { ytProxyCooldown.clear() }
+ const isMain = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(process.argv[1]).href
+ if (isMain) {
+   if (process.argv[2] === '--status') { console.log(buildStatus()); process.exit(0) }
+-  if (process.argv[2] === '--selftest') {
++  else if (process.argv[2] === '--selftest') {
+     const samples = ['https://youtu.be/dQw4w9WgXcQ', 'https://www.tiktok.com/@x/video/123', 'https://www.instagram.com/reel/abc/', 'https://www.facebook.com/watch/?v=123', 'https://fb.watch/abc/']
+     for (const s of samples) console.log(s, '->', JSON.stringify(detectPlatform(s)))
+     process.exit(0)
++  } else if (process.argv[2] === '--test-download') {
++    const link = extractLink(process.argv[3] || '')
++    const chatId = process.argv[4] || [...ALLOWED_CHATS][0]
++    if (!link) { console.error('link tidak didukung'); process.exit(2) }
++    if (!chatId || !ALLOWED_CHATS.has(String(chatId))) { console.error('chat tidak diizinkan'); process.exit(2) }
++    const kind = process.argv[5] === 'audio' ? 'audio' : 'video'
++    ;(async () => {
++      mkdirSync(TMP_ROOT, { recursive: true })
++      mkdirSync(RUN_DIR, { recursive: true })
++      const sent = await tg('sendMessage', {
++        chat_id: chatId,
++        text: `🧪 Uji unduhan lewat Telegram: ${link.platform}\n${link.url}`,
++        disable_web_page_preview: true,
++      })
++      if (!sent?.message_id) throw new Error('sendMessage gagal')
++      await processJob({
++        chatId, messageId: sent.message_id, url: link.url, platform: link.platform,
++        kind, quality: kind === 'audio' ? '128' : '720', fps: kind === 'audio' ? null : 30,
++        title: link.platform,
++      })
++    })().then(() => process.exit(0)).catch((error) => { console.error('test-download gagal:', error?.stack || error); process.exit(1) })
++  } else {
++    process.on('unhandledRejection', (error) => log('unhandledRejection:', error?.stack || error))
++    main().catch((error) => { log('fatal:', error?.stack || error); process.exit(1) })
+   }
+-  process.on('unhandledRejection', (error) => log('unhandledRejection:', error?.stack || error))
+-  main().catch((error) => { log('fatal:', error?.stack || error); process.exit(1) })
+ }
+diff --git a/deploy/vps/deploy.sh b/deploy/vps/deploy.sh
+index 6672e6e..d67b00a 100644
+--- a/deploy/vps/deploy.sh
++++ b/deploy/vps/deploy.sh
+@@ -24,6 +24,7 @@ FILES=(
+   "deploy/vps/backup-config.sh|$APP/bin/backup-config.sh|755"
+   "deploy/vps/kinosave-term|$APP/bin/kinosave-term|755"
+   "deploy/vps/smoke-test.sh|$APP/bin/smoke-test.sh|755"
++  "deploy/vps/youtube-watch.sh|$APP/bin/youtube-watch.sh|755"
+   "deploy/vps/kinosave-ctl|$APP/bin/kinosave-ctl|755"
+   "deploy/vps/kinosave-ctl|/usr/local/bin/kinosave-ctl|755"
+ )
+diff --git a/deploy/vps/kinosave-ctl b/deploy/vps/kinosave-ctl
+index 3416e57..931bbe6 100644
+--- a/deploy/vps/kinosave-ctl
++++ b/deploy/vps/kinosave-ctl
+@@ -369,11 +369,12 @@ case "${1:-status}" in
+   backup) exec "$APP_DIR/bin/backup-config.sh" force ;;
+   update-ytdlp) exec "$APP_DIR/bin/update-ytdlp.sh" force ;;
+   smoke) exec "$APP_DIR/bin/smoke-test.sh" ;;
++  youtube-watch) shift; exec "$APP_DIR/bin/youtube-watch.sh" "$@" ;;
+   version) cat "$APP_DIR/VERSION" 2>/dev/null || echo unknown ;;
+   _watchdog) watchdog_main ;;
+   autostart)
+     # Dipanggil dari /root/.profile (boot sandbox / login SSH). Tidak mencetak apa pun.
+     start_watchdog >/dev/null 2>&1
+     ;;
+-  *) echo "Pakai: kinosave-ctl start|stop|restart|status|restart-api|cleanup|check-proxy [url]|backup|update-ytdlp|smoke|version"; exit 1 ;;
++  *) echo "Pakai: kinosave-ctl start|stop|restart|status|restart-api|cleanup|check-proxy [url]|backup|update-ytdlp|smoke|youtube-watch|version"; exit 1 ;;
+ esac
+diff --git a/deploy/vps/youtube-watch.sh b/deploy/vps/youtube-watch.sh
+new file mode 100755
+index 0000000..da7bc3e
+--- /dev/null
++++ b/deploy/vps/youtube-watch.sh
+@@ -0,0 +1,72 @@
++#!/usr/bin/env bash
++# Pantau /api/info YouTube selama 24 jam (default tiap 15 menit).
++# Log: /var/log/kinosave/youtube-watch.log; ringkasan dikirim ke Telegram di akhir.
++# Override untuk uji singkat: YOUTUBE_WATCH_DURATION=10 YOUTUBE_WATCH_INTERVAL=2
++set -u
++export PATH=/opt/kinosave/node/bin:/usr/local/bin:/usr/bin:/bin
++APP_DIR=/opt/kinosave
++ENV_FILE=/opt/kinosave/kinosave.env
++LOG=/var/log/kinosave/youtube-watch.log
++LOCK=/dev/shm/kinosave-youtube-watch.lock
++DURATION=${YOUTUBE_WATCH_DURATION:-86400}
++INTERVAL=${YOUTUBE_WATCH_INTERVAL:-900}
++URL=${YOUTUBE_WATCH_URL:-https://www.youtube.com/watch?v=Ws_R9j2wfig}
++if [ -f "$ENV_FILE" ]; then set -a; . "$ENV_FILE"; set +a; fi
++mkdir -p "$(dirname "$LOG")"
++exec 9>>"$LOCK" || exit 1
++flock -n 9 || { echo "$(date -u +%FT%TZ) watch sudah berjalan" >> "$LOG"; exit 0; }
++PORT_NUM="${PORT:-9001}"
++API_KEY="${LOCAL_DOWNLOAD_API_KEY:-${MEDIA_PROVIDER_API_KEY:-}}"
++TMP_JSON="/tmp/kinosave-ywatch-$$.json"
++END=$(( $(date +%s) + DURATION ))
++TOTAL=0
++OK=0
++FAIL=0
++SUM_MS=0
++LAST_OK=""
++echo "$(date -u +%FT%TZ) mulai pantau YouTube ${DURATION}s tiap ${INTERVAL}s url=$URL" >> "$LOG"
++while :; do
++  TOTAL=$((TOTAL + 1))
++  if [ -n "$API_KEY" ]; then
++    RES=$(curl -sS -m 40 -o "$TMP_JSON" -w '%{http_code} %{time_total}' \
++      -X POST "http://127.0.0.1:${PORT_NUM}/api/info" \
++      -H "Content-Type: application/json" \
++      -H "Authorization: Api-Key $API_KEY" \
++      --data "$(printf '{"url":"%s"}' "$URL")" 2>/dev/null)
++  else
++    RES=$(curl -sS -m 40 -o "$TMP_JSON" -w '%{http_code} %{time_total}' \
++      -X POST "http://127.0.0.1:${PORT_NUM}/api/info" \
++      -H "Content-Type: application/json" \
++      --data "$(printf '{"url":"%s"}' "$URL")" 2>/dev/null)
++  fi
++  CODE=${RES%% *}
++  SECS=${RES##* }
++  MS=$(awk -v s="$SECS" 'BEGIN { printf "%d", s * 1000 }')
++  if [ "$CODE" = "200" ] && grep -q '"resolutions"' "$TMP_JSON" 2>/dev/null; then
++    OK=$((OK + 1))
++    SUM_MS=$((SUM_MS + MS))
++    LAST_OK="$(date -u +%FT%TZ)"
++    echo "$(date -u +%FT%TZ) ok http=$CODE ms=$MS" >> "$LOG"
++  else
++    FAIL=$((FAIL + 1))
++    DETAIL=$(tr '\n' ' ' < "$TMP_JSON" 2>/dev/null | sed -E 's/"(token|key|authorization)"[^,}]*/"\1":"***"/g' | cut -c1-200)
++    echo "$(date -u +%FT%TZ) fail http=$CODE ms=$MS detail=$DETAIL" >> "$LOG"
++  fi
++  rm -f "$TMP_JSON"
++  NOW=$(date +%s)
++  [ "$NOW" -ge "$END" ] && break
++  SLEEP=$INTERVAL
++  [ $((NOW + SLEEP)) -gt "$END" ] && SLEEP=$((END - NOW))
++  sleep "$SLEEP"
++done
++PCT=0
++[ "$TOTAL" -gt 0 ] && PCT=$((OK * 100 / TOTAL))
++AVG=0
++[ "$OK" -gt 0 ] && AVG=$((SUM_MS / OK))
++SUMMARY="📊 KinoSave: pantau YouTube 24 jam selesai. OK ${OK}/${TOTAL} (${PCT}%), gagal ${FAIL}, rata-rata ${AVG} ms. Terakhir OK: ${LAST_OK:-belum ada}."
++echo "$(date -u +%FT%TZ) selesai OK=${OK}/${TOTAL} fail=${FAIL} avg=${AVG}ms" >> "$LOG"
++if [ -n "${TELEGRAM_BOT_TOKEN:-}" ] && [ -n "${ALERT_CHAT_ID:-}" ]; then
++  curl -fsS -m 15 -X POST "https://api.telegram.org/bot${TELEGRAM_BOT_TOKEN}/sendMessage" \
++    -H "Content-Type: application/json" \
++    --data "$(printf '{"chat_id":"%s","text":"%s","disable_web_page_preview":true}' "$ALERT_CHAT_ID" "$SUMMARY")" >/dev/null 2>&1 || true
++fi
