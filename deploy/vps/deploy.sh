@@ -24,6 +24,7 @@ FILES=(
   "deploy/vps/backup-config.sh|$APP/bin/backup-config.sh|755"
   "deploy/vps/kinosave-term|$APP/bin/kinosave-term|755"
   "deploy/vps/smoke-test.sh|$APP/bin/smoke-test.sh|755"
+  "deploy/vps/youtube-watch.sh|$APP/bin/youtube-watch.sh|755"
   "deploy/vps/kinosave-ctl|$APP/bin/kinosave-ctl|755"
   "deploy/vps/kinosave-ctl|/usr/local/bin/kinosave-ctl|755"
 )

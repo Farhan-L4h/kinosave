@@ -1272,11 +1272,33 @@ function resetYtProxyCooldown() { ytProxyCooldown.clear() }
 const isMain = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(process.argv[1]).href
 if (isMain) {
   if (process.argv[2] === '--status') { console.log(buildStatus()); process.exit(0) }
-  if (process.argv[2] === '--selftest') {
+  else if (process.argv[2] === '--selftest') {
     const samples = ['https://youtu.be/dQw4w9WgXcQ', 'https://www.tiktok.com/@x/video/123', 'https://www.instagram.com/reel/abc/', 'https://www.facebook.com/watch/?v=123', 'https://fb.watch/abc/']
     for (const s of samples) console.log(s, '->', JSON.stringify(detectPlatform(s)))
     process.exit(0)
+  } else if (process.argv[2] === '--test-download') {
+    const link = extractLink(process.argv[3] || '')
+    const chatId = process.argv[4] || [...ALLOWED_CHATS][0]
+    if (!link) { console.error('link tidak didukung'); process.exit(2) }
+    if (!chatId || !ALLOWED_CHATS.has(String(chatId))) { console.error('chat tidak diizinkan'); process.exit(2) }
+    const kind = process.argv[5] === 'audio' ? 'audio' : 'video'
+    ;(async () => {
+      mkdirSync(TMP_ROOT, { recursive: true })
+      mkdirSync(RUN_DIR, { recursive: true })
+      const sent = await tg('sendMessage', {
+        chat_id: chatId,
+        text: `🧪 Uji unduhan lewat Telegram: ${link.platform}\n${link.url}`,
+        disable_web_page_preview: true,
+      })
+      if (!sent?.message_id) throw new Error('sendMessage gagal')
+      await processJob({
+        chatId, messageId: sent.message_id, url: link.url, platform: link.platform,
+        kind, quality: kind === 'audio' ? '128' : '720', fps: kind === 'audio' ? null : 30,
+        title: link.platform,
+      })
+    })().then(() => process.exit(0)).catch((error) => { console.error('test-download gagal:', error?.stack || error); process.exit(1) })
+  } else {
+    process.on('unhandledRejection', (error) => log('unhandledRejection:', error?.stack || error))
+    main().catch((error) => { log('fatal:', error?.stack || error); process.exit(1) })
   }
-  process.on('unhandledRejection', (error) => log('unhandledRejection:', error?.stack || error))
-  main().catch((error) => { log('fatal:', error?.stack || error); process.exit(1) })
 }

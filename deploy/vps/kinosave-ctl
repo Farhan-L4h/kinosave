@@ -369,11 +369,12 @@ case "${1:-status}" in
   backup) exec "$APP_DIR/bin/backup-config.sh" force ;;
   update-ytdlp) exec "$APP_DIR/bin/update-ytdlp.sh" force ;;
   smoke) exec "$APP_DIR/bin/smoke-test.sh" ;;
+  youtube-watch) shift; exec "$APP_DIR/bin/youtube-watch.sh" "$@" ;;
   version) cat "$APP_DIR/VERSION" 2>/dev/null || echo unknown ;;
   _watchdog) watchdog_main ;;
   autostart)
     # Dipanggil dari /root/.profile (boot sandbox / login SSH). Tidak mencetak apa pun.
     start_watchdog >/dev/null 2>&1
     ;;
-  *) echo "Pakai: kinosave-ctl start|stop|restart|status|restart-api|cleanup|check-proxy [url]|backup|update-ytdlp|smoke|version"; exit 1 ;;
+  *) echo "Pakai: kinosave-ctl start|stop|restart|status|restart-api|cleanup|check-proxy [url]|backup|update-ytdlp|smoke|youtube-watch|version"; exit 1 ;;
 esac
