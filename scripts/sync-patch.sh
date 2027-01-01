@@ -7,6 +7,7 @@
 #   2. The sync-patch workflow applies the patch, runs unit tests,
 #      commits the result, and removes .sync/patch.diff again.
 #   3. The workflow itself is permanent and stays in .github/workflows/sync-patch.yml.
+#   4. Each run appends one line to .sync/sync-status.log (success/failure).
 #
 # Usage:
 #   scripts/sync-patch.sh <patch-file> [commit-message]
