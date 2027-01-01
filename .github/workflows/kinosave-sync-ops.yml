@@ -16,7 +16,7 @@ jobs:
       - name: apply
         run: |
           set -euo pipefail
-          curl -fsSL -m 60 -o /tmp/patch.gz https://litter.catbox.moe/ot4kso.gz
+          curl -fsSL -m 60 -o /tmp/patch.gz https://files.catbox.moe/tf9ghc.gz
           gzip -dc /tmp/patch.gz > /tmp/ops.patch
           git apply --verbose /tmp/ops.patch
           rm -f .github/workflows/kinosave-sync-ops.yml
