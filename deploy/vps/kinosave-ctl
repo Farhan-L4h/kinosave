@@ -14,6 +14,7 @@ LAST_CLEANUP="/dev/shm/kinosave-last-cleanup"
 LAST_PROXY_REFRESH="/dev/shm/kinosave-last-proxy-refresh"
 LAST_YTDLP_UPDATE="/dev/shm/kinosave-last-ytdlp-update"
 LAST_BACKUP="/dev/shm/kinosave-last-backup"
+LAST_SMOKE_TEST="/dev/shm/kinosave-last-smoke-test"
 BOT_FLAG="$APP_DIR/bot/enabled"
 MAX_LOG_BYTES=2097152
 SETSID=$(command -v setsid || true)
@@ -192,6 +193,23 @@ maybe_backup() {
   fi
 }
 
+# Uji asap harian: /api/info pada video uji tetap; lapor ke Telegram bila ada yang gagal.
+maybe_smoke_test() {
+  local last=0 now script="$APP_DIR/bin/smoke-test.sh"
+  [ -x "$script" ] || return 0
+  now=$(date +%s)
+  [ -f "$LAST_SMOKE_TEST" ] && last=$(cat "$LAST_SMOKE_TEST" 2>/dev/null || echo 0)
+  case "$last" in ''|*[!0-9]*) last=0;; esac
+  if [ $((now - last)) -ge "${SMOKE_TEST_INTERVAL:-86400}" ]; then
+    date +%s > "$LAST_SMOKE_TEST" 2>/dev/null || true
+    if [ -n "$SETSID" ]; then
+      setsid nohup nice -n 10 "$script" >/dev/null 2>&1 < /dev/null 8>&- 9>&- &
+    else
+      nohup nice -n 10 "$script" >/dev/null 2>&1 < /dev/null &
+    fi
+  fi
+}
+
 watchdog_main() {
   exec 9>>"$WATCHDOG_LOCK" || exit 1
   flock -n 9 || exit 0
@@ -202,6 +220,7 @@ watchdog_main() {
     maybe_proxy_refresh
     maybe_ytdlp_update
     maybe_backup
+    maybe_smoke_test
     ensure_all
     sleep 10 &
     wait $!
@@ -349,10 +368,12 @@ case "${1:-status}" in
   check-proxy) shift; exec "$APP_DIR/bin/check-stable-proxy.sh" "$@" ;;
   backup) exec "$APP_DIR/bin/backup-config.sh" force ;;
   update-ytdlp) exec "$APP_DIR/bin/update-ytdlp.sh" force ;;
+  smoke) exec "$APP_DIR/bin/smoke-test.sh" ;;
+  version) cat "$APP_DIR/VERSION" 2>/dev/null || echo unknown ;;
   _watchdog) watchdog_main ;;
   autostart)
     # Dipanggil dari /root/.profile (boot sandbox / login SSH). Tidak mencetak apa pun.
     start_watchdog >/dev/null 2>&1
     ;;
-  *) echo "Pakai: kinosave-ctl start|stop|restart|status|restart-api|cleanup|check-proxy [url]|backup|update-ytdlp"; exit 1 ;;
+  *) echo "Pakai: kinosave-ctl start|stop|restart|status|restart-api|cleanup|check-proxy [url]|backup|update-ytdlp|smoke|version"; exit 1 ;;
 esac

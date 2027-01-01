@@ -10,7 +10,8 @@ LOCK=/dev/shm/kinosave-ytdlp-update.lock
 BACKUP_DIR=/opt/kinosave/backups
 BACKUP="$BACKUP_DIR/yt-dlp.prev"
 INTERVAL=${YTDLP_UPDATE_INTERVAL:-604800}
-TEST_URL=${YTDLP_TEST_URL:-https://www.youtube.com/watch?v=Ws_R9j2wfig}
+# Uji pakai TikTok: tidak bergantung pada status blokir YouTube di IP VPS.
+TEST_URL=${YTDLP_TEST_URL:-https://www.tiktok.com/@tiktok/video/7106594312292453675}
 RELEASE_URL=https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_linux
 
 log() { echo "$(date -u +%FT%TZ) $*" >> "$LOG" 2>/dev/null || true; }

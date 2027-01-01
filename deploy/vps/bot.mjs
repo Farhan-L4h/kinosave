@@ -32,6 +32,7 @@ const BOT_FLAG = process.env.BOT_FLAG || '/opt/kinosave/bot/enabled'
 const LOCAL_API = process.env.LOCAL_API || `http://127.0.0.1:${process.env.PORT || 9001}`
 const LOCAL_API_KEY = (process.env.LOCAL_DOWNLOAD_API_KEY || process.env.MEDIA_PROVIDER_API_KEY || '').trim()
 const LAST_JOB_FILE = join(RUN_DIR, 'bot-last-jobs.json')
+const VERSION_FILE = process.env.VERSION_FILE || '/opt/kinosave/VERSION'
 const LAST_PROXY_REFRESH_FILE = process.env.LAST_PROXY_REFRESH_FILE || '/dev/shm/kinosave-last-proxy-refresh'
 const PROXY_REFRESH_INTERVAL_SEC = Number(process.env.PROXY_REFRESH_INTERVAL || 3600)
 const LAST_JOB_TTL_MS = 7 * 24 * 3600 * 1000
@@ -181,6 +182,10 @@ function pickFpsList(item, height) {
   return list.length ? list : [FPS_DEFAULT[0]]
 }
 const AUDIO_BITRATES = [320, 192, 128]
+
+function appVersion() {
+  try { return readFileSync(VERSION_FILE, 'utf8').trim() || 'unknown' } catch { return 'unknown' }
+}
 
 function log(...args) { console.log(new Date().toISOString(), ...args.map((arg) => (typeof arg === 'string' ? maskProxy(arg) : arg))) }
 function sleep(ms) { return new Promise((resolve) => setTimeout(resolve, ms)) }
@@ -434,6 +439,8 @@ async function downloadMedia({ dir, url, kind, quality, platform, fps, song }) {
   const formatArgs = buildFormatArgs(kind, quality, fps, Boolean(song))
   const commonArgs = [...common]
   if (isYouTube) commonArgs.push('--match-filter', `duration <= ${MAX_DURATION_SEC}`)
+  // Provider PO token HTTP lebih cepat; matikan provider skrip yang bisa timeout 15 dtk.
+  if (isYouTube) commonArgs.push('--extractor-args', 'youtubepot-bgutilscript:server_home=/nonexistent')
   // Cookies hanya untuk Instagram/TikTok/Facebook. YouTube memakai PO token (tanpa cookies)
   // dan proksi egress bila IP VPS kena bot-check.
   const cookieSource = platform === 'Facebook' ? (FACEBOOK_COOKIES_FILE || COOKIES_FILE) : COOKIES_FILE
@@ -524,6 +531,7 @@ async function downloadMedia({ dir, url, kind, quality, platform, fps, song }) {
 }
 
 function friendlyError(message, platform) {
+  if (/sign in to confirm|not a bot|confirm you.re not a bot/i.test(message)) return 'YouTube sedang memblokir server ini. Coba lagi beberapa saat atau pakai link lain.'
   if (/RATE_LIMIT_CHAT/i.test(message)) return `Batas unduhan per jam tercapai (maksimal ${BOT_HOURLY_LIMIT}/jam). Coba lagi nanti.`
   if (/DISK_FULL/i.test(message)) return 'Penyimpanan server KinoSave hampir penuh. Coba lagi nanti.'
   if (/ruang disk server|penyimpanan server penuh|ENOSPC|No space left on device|Could not create temporary directory|Failed to extract/i.test(message)) return 'Ruang disk server sedang penuh. Coba lagi beberapa saat.'
@@ -582,6 +590,15 @@ function enqueue(task) {
 }
 function queuePosition() { return pendingCount + 1 }
 
+const cancelledQueued = new Set()
+function cancelQueuedMessage(messageId) { cancelledQueued.add(String(messageId)) }
+function takeCancelledMessage(messageId) {
+  const key = String(messageId)
+  const had = cancelledQueued.has(key)
+  cancelledQueued.delete(key)
+  return had
+}
+
 const chatDownloadTimes = new Map()
 function allowChatDownload(chatId, now = Date.now()) {
   const key = String(chatId)
@@ -597,6 +614,10 @@ function allowChatDownload(chatId, now = Date.now()) {
 
 async function processJob({ chatId, messageId, url, platform, kind, quality, fps, title, song }) {
   const edit = (text) => tg('editMessageText', { chat_id: chatId, message_id: messageId, text, disable_web_page_preview: true }).catch(() => {})
+  if (takeCancelledMessage(messageId)) {
+    await edit('❌ Dibatalkan dari antrean.')
+    return
+  }
   const dir = join(TMP_ROOT, randomBytes(6).toString('hex'))
   activeJobDirs.add(dir)
   try {
@@ -749,6 +770,7 @@ function buildStatus() {
   const lines = [`📊 Status KinoSave — ${now.toISOString().replace('T', ' ').slice(0, 19)} UTC`, '']
   const names = ['api', 'bot', 'monitor', 'tunnel', 'watchdog']
   for (const name of names) lines.push(serviceState(name))
+  lines.push(`🏷️ Versi: ${appVersion()}`)
   if (!existsSync(BOT_FLAG)) lines.push('ℹ️ bot: NONAKTIF (file enabled tidak ada)')
 
   const apiPid = readPid('api')
@@ -827,6 +849,7 @@ async function retryLast(chatId) {
     text: `🔁 Mengulang unduhan terakhir: ${safeTitle(last.title)}\n${last.platform} — ${label}\n🕒 Antrean posisi ${queuePosition()}`,
     disable_web_page_preview: true,
   })
+  await tg('editMessageReplyMarkup', { chat_id: chatId, message_id: sent.message_id, reply_markup: { inline_keyboard: [[{ text: '⏹ Batalkan antrean', callback_data: `kdl|stop|${sent.message_id}` }]] } }).catch(() => {})
   enqueue(() => processJob({
     chatId, messageId: sent.message_id, url: last.url, platform: last.platform,
     kind, quality: last.quality, fps: last.fps, title: last.title,
@@ -964,6 +987,7 @@ async function handleBatch(chatId, links, mode) {
         text: `⏳ Link ${index + 1}/${list.length}: ${link.platform} — posisi antrean ${queuePosition()}`,
         disable_web_page_preview: true,
       })
+      await tg('editMessageReplyMarkup', { chat_id: chatId, message_id: sent.message_id, reply_markup: { inline_keyboard: [[{ text: '⏹ Batalkan antrean', callback_data: `kdl|stop|${sent.message_id}` }]] } }).catch(() => {})
       await processJob({
         chatId, messageId: sent.message_id, url: link.url, platform: link.platform,
         kind: mode === 'audio' ? 'audio' : 'video',
@@ -1122,6 +1146,15 @@ async function handleCallback(query) {
     return
   }
 
+  if (action === 'stop') {
+    const target = parts[2]
+    if (!target || !/^\d+$/.test(target)) return
+    cancelQueuedMessage(target)
+    await tg('editMessageText', { chat_id: chatId, message_id: messageId, text: '❌ Dibatalkan dari antrean.' }).catch(() => {})
+    await tg('editMessageReplyMarkup', { chat_id: chatId, message_id: messageId, reply_markup: { inline_keyboard: [] } }).catch(() => {})
+    return
+  }
+
   if (action === 'fps') {
     if (parts.length < 4) return
     const token = parts[2]
@@ -1133,7 +1166,7 @@ async function handleCallback(query) {
     }
     item.fps = Number(fps)
     pending.delete(token)
-    await tg('editMessageText', { chat_id: chatId, message_id: messageId, text: `🕒 Masuk antrean posisi ${queuePosition()}... (${item.quality}p ${fps}fps)` }).catch(() => {})
+    await tg('editMessageText', { chat_id: chatId, message_id: messageId, text: `🕒 Masuk antrean posisi ${queuePosition()}... (${item.quality}p ${fps}fps)`, reply_markup: { inline_keyboard: [[{ text: '⏹ Batalkan antrean', callback_data: `kdl|stop|${messageId}` }]] } }).catch(() => {})
     enqueue(() => processJob({ chatId, messageId, url: item.url, platform: item.platform, kind: 'video', quality: item.quality, fps: item.fps, title: item.title }))
     return
   }
@@ -1147,7 +1180,7 @@ async function handleCallback(query) {
       return
     }
     pending.delete(token)
-    await tg('editMessageText', { chat_id: chatId, message_id: messageId, text: `🕒 Masuk antrean posisi ${queuePosition()}... (${item.quality}p + lagu caption)` }).catch(() => {})
+    await tg('editMessageText', { chat_id: chatId, message_id: messageId, text: `🕒 Masuk antrean posisi ${queuePosition()}... (${item.quality}p + lagu caption)`, reply_markup: { inline_keyboard: [[{ text: '⏹ Batalkan antrean', callback_data: `kdl|stop|${messageId}` }]] } }).catch(() => {})
     enqueue(() => processJob({ chatId, messageId, url: item.url, platform: item.platform, kind: 'video', quality: item.quality, fps: item.fps || pickFpsList(item, item.quality)[0], title: item.title, song: item.song }))
     return
   }
@@ -1162,7 +1195,7 @@ async function handleCallback(query) {
       return
     }
     pending.delete(token)
-    await tg('editMessageText', { chat_id: chatId, message_id: messageId, text: `🕒 Masuk antrean posisi ${queuePosition()}... (audio ${bitrate}kbps)` }).catch(() => {})
+    await tg('editMessageText', { chat_id: chatId, message_id: messageId, text: `🕒 Masuk antrean posisi ${queuePosition()}... (audio ${bitrate}kbps)`, reply_markup: { inline_keyboard: [[{ text: '⏹ Batalkan antrean', callback_data: `kdl|stop|${messageId}` }]] } }).catch(() => {})
     enqueue(() => processJob({ chatId, messageId, url: item.url, platform: item.platform, kind: 'audio', quality: bitrate, fps: null, title: item.title }))
     return
   }
@@ -1231,6 +1264,7 @@ export {
   loadYtProxies, pickYtProxies, markYtProxy, resetYtProxyCooldown,
   rememberJob, setErrorMsg, lastJobs, saveLastJobs, pruneLastJobs, pruneBotTemp,
   sizeLabel, videoChoiceLabel, audioChoiceLabel, sizesEst, youtubeProxyStatus, buildStatus,
+  appVersion, cancelQueuedMessage, takeCancelledMessage,
 }
 
 function resetYtProxyCooldown() { ytProxyCooldown.clear() }

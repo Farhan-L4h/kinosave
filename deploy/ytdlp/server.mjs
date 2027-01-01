@@ -7,6 +7,7 @@ import { createServer } from 'node:http'
 import { pathToFileURL } from 'node:url'
 
 const isMain = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(process.argv[1]).href
+const versionFile = process.env.VERSION_FILE?.trim() || '/opt/kinosave/VERSION'
 
 const port = Number(process.env.PORT || 9001)
 const host = process.env.HOST || '127.0.0.1'
@@ -101,6 +102,10 @@ function storageBlocked() {
 
 function maskProxy(value) {
   return String(value || '').replace(/([a-z0-9]+:\/\/)[^\s/@]+@/gi, '$1***@')
+}
+
+function appVersion() {
+  try { return readFileSync(versionFile, 'utf8').trim() || 'unknown' } catch { return 'unknown' }
 }
 
 function logLine(message, isError = false) {
@@ -335,7 +340,19 @@ async function fetchMp4Range(url, headers, start, end, timeoutMs = 5000) {
   }
 }
 
-async function probeFormatFps(format, platform) {
+const FPS_PROBE_CACHE_TTL_MS = Number(process.env.FPS_PROBE_CACHE_TTL_MS || 6 * 3600 * 1000)
+const fpsProbeCache = new Map()
+function fpsProbeCacheKey(format, platform) {
+  try {
+    const url = new URL(String(format.url || ''))
+    return `${platform}|${format.protocol || ''}|${format.format_id || ''}|${url.hostname}|${url.pathname}`
+  } catch {
+    return null
+  }
+}
+function clearFpsProbeCache() { fpsProbeCache.clear() }
+
+async function probeFormatFpsRaw(format, platform) {
   const url = typeof format.url === 'string' ? format.url : ''
   if (!/^https?:\/\//i.test(url)) return null
   if (format.protocol && !/^https?$/i.test(String(format.protocol))) return null
@@ -383,6 +400,29 @@ async function probeFormatFps(format, platform) {
   return null
 }
 
+// Hasil probe FPS di-cache per format (tanpa query token yang berubah-ubah)
+// agar /api/info berikutnya tidak perlu HTTP Range berulang.
+async function probeFormatFps(format, platform) {
+  const url = typeof format.url === 'string' ? format.url : ''
+  if (!/^https?:\/\//i.test(url)) return null
+  if (format.protocol && !/^https?$/i.test(String(format.protocol))) return null
+  const key = fpsProbeCacheKey(format, platform)
+  if (key) {
+    const hit = fpsProbeCache.get(key)
+    if (hit && hit.expiresAt > Date.now()) return hit.value
+    if (hit) fpsProbeCache.delete(key)
+  }
+  const value = await probeFormatFpsRaw(format, platform)
+  if (key && Number.isFinite(value)) {
+    fpsProbeCache.set(key, { value, expiresAt: Date.now() + FPS_PROBE_CACHE_TTL_MS })
+    if (fpsProbeCache.size > 500) {
+      const oldest = fpsProbeCache.keys().next().value
+      if (oldest !== undefined) fpsProbeCache.delete(oldest)
+    }
+  }
+  return value
+}
+
 // Client web_safari memberi format HLS (m3u8) sampai 1080p dengan PO token;
 // tv dipakai sebagai cadangan. fetch_pot=always memaksa token diambil dari provider.
 const youtubeClientSets = [
@@ -393,6 +433,9 @@ const youtubeClientSets = [
 ]
 const youtubeExtractorArgs = (clients, { duplicate = false } = {}) =>
   `youtube:player_client=${clients};fetch_pot=always${duplicate ? ';formats=duplicate' : ''}`
+// Matikan provider PO token berbasis skrip (lambat, bisa timeout 15 dtk saat cek versi).
+// Provider HTTP bgutil di 127.0.0.1:4416 tetap dipakai dan jauh lebih cepat.
+const POT_SCRIPT_DISABLED_ARGS = ['--extractor-args', 'youtubepot-bgutilscript:server_home=/nonexistent']
 
 const YOUTUBE_PROXY_RE = /^(https?|socks5h?):\/\/[^\s]+$/i
 const YOUTUBE_PROXY_MAX_ATTEMPTS = 4
@@ -506,6 +549,8 @@ const INFO_CACHE_TTL_MS = Number(process.env.INFO_CACHE_TTL_MS || 10 * 60 * 1000
 const INFO_CACHE_MAX = 200
 const infoCache = new Map()
 const infoInFlight = new Map()
+const YOUTUBE_BLOCK_TTL_MS = Number(process.env.YOUTUBE_BLOCK_TTL_MS || 120_000)
+let youtubeBlockedUntil = 0
 
 function readInfoCache(url) {
   const entry = infoCache.get(url)
@@ -532,6 +577,7 @@ async function runYoutubeInfoFast(url) {
     '--js-runtimes', 'node',
     '--dump-single-json', '--skip-download', '--no-playlist',
     '--socket-timeout', '10', '--retries', '0', '--extractor-retries', '0',
+    ...POT_SCRIPT_DISABLED_ARGS,
   ]
   const plans = []
   for (const proxy of pickYoutubeProxies().slice(0, 3)) {
@@ -584,6 +630,9 @@ const SPACE_ERROR_RE = /no space left on device|enospc|errno 28|could not create
 
 function classifyError(raw) {
   const message = String(raw || '')
+  if (/YOUTUBE_BLOCKED/i.test(message)) {
+    return { code: 'YOUTUBE_BLOCKED', error: 'YouTube sedang memblokir server ini. Coba lagi beberapa saat atau pakai link lain.' }
+  }
   if (SPACE_ERROR_RE.test(message)) {
     return { code: 'SERVER_STORAGE', error: 'Ruang disk server sedang penuh. Coba lagi beberapa saat.' }
   }
@@ -774,7 +823,7 @@ async function runYtDlp(args, { platform = '', onStdout } = {}) {
       if (index > 0) await new Promise((resolve) => setTimeout(resolve, 1000))
       const startedAt = Date.now()
       try {
-        const proxiedArgs = [...baseArgs, '--proxy', proxy, '--extractor-args', youtubeExtractorArgs('web_safari,visionos', { duplicate: index > 0 }), url]
+        const proxiedArgs = [...baseArgs, '--proxy', proxy, '--extractor-args', youtubeExtractorArgs('web_safari,visionos', { duplicate: index > 0 }), ...POT_SCRIPT_DISABLED_ARGS, url]
         const output = await runCommand('yt-dlp', proxiedArgs, { onStdout })
         markYoutubeProxy(proxy, true, Date.now() - startedAt)
         logLine('yt-dlp YouTube: berhasil lewat proksi egress.')
@@ -792,7 +841,7 @@ async function runYtDlp(args, { platform = '', onStdout } = {}) {
       logLine(`yt-dlp YouTube ditolak; ${note} dengan player client ${clients} + PO token baru.`)
       if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 2000))
       try {
-        const retryArgs = [...baseArgs, '--extractor-args', youtubeExtractorArgs(clients, { duplicate: attempt > 0 }), url]
+        const retryArgs = [...baseArgs, '--extractor-args', youtubeExtractorArgs(clients, { duplicate: attempt > 0 }), ...POT_SCRIPT_DISABLED_ARGS, url]
         return await runCommand('yt-dlp', retryArgs, { onStdout })
       } catch (error) {
         remember(error)
@@ -845,6 +894,7 @@ async function runDownload({ url, platform, quality, fps, format, outputTemplate
   if (platform === 'youtube') {
     args.push('--match-filter', `duration <= ${maxDurationSec}`)
     args.push('--extractor-args', youtubeExtractorArgs(youtubeClientSets[0]))
+    args.push(...POT_SCRIPT_DISABLED_ARGS)
   }
   if (format === 'audio') {
     args.push('--format', 'bestaudio/best[acodec!=none]')
@@ -1028,12 +1078,20 @@ const server = createServer(async (request, response) => {
       if (cachedInfo) return send(response, 200, cachedInfo)
       let raw
       if (platform === 'youtube') {
+        // Bila YouTube baru saja memblokir IP server ini, gagal cepat dengan pesan jelas.
+        if (youtubeBlockedUntil > Date.now()) throw new Error('YOUTUBE_BLOCKED')
         // Gabungkan permintaan bersamaan untuk URL yang sama.
         if (!infoInFlight.has(url)) {
           const task = runYoutubeInfoFast(url).finally(() => infoInFlight.delete(url))
           infoInFlight.set(url, task)
         }
-        raw = await infoInFlight.get(url)
+        try {
+          raw = await infoInFlight.get(url)
+          youtubeBlockedUntil = 0
+        } catch (error) {
+          if (/sign in to confirm|not a bot/i.test(String(error?.message || error))) youtubeBlockedUntil = Date.now() + YOUTUBE_BLOCK_TTL_MS
+          throw error
+        }
       } else {
         const infoArgs = ['--js-runtimes', 'node', '--dump-single-json', '--skip-download', '--no-playlist', url]
         raw = await runYtDlp(infoArgs, { platform })
@@ -1168,6 +1226,16 @@ const server = createServer(async (request, response) => {
       return sendError(response, status, friendly.code, friendly.error)
     }
   }
+  if (request.method === 'GET' && request.url === '/api/health') {
+    if (!isAuthorized(request)) return rejectUnauthorized(request, response)
+    return send(response, 200, {
+      ok: true,
+      version: appVersion(),
+      uptimeSec: Math.round(process.uptime()),
+      youtubeBlocked: youtubeBlockedUntil > Date.now(),
+      activeJobs: activeJobs.size,
+    })
+  }
   if (request.method === 'GET' && request.url.startsWith('/api/status')) {
     if (!isAuthorized(request)) return rejectUnauthorized(request, response)
     const jobId = new URL(request.url, 'http://localhost').searchParams.get('job') || ''
@@ -1229,4 +1297,7 @@ export {
   parseMp4Fps,
   fetchMp4Range,
   probeFormatFps,
+  classifyError,
+  appVersion,
+  clearFpsProbeCache,
 }

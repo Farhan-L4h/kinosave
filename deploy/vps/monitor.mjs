@@ -43,6 +43,10 @@ const COOKIES_FILE = (process.env.COOKIES_FILE || '/root/.kinosave/cookies.txt')
 const FACEBOOK_COOKIES_FILE = (process.env.FACEBOOK_COOKIES_FILE || '').trim()
 const COOKIE_MAX_AGE_DAYS = Number(process.env.COOKIE_MAX_AGE_DAYS || 21)
 const HEALTH_FILE = join(process.env.RUN_DIR || '/run/kinosave', 'health-history.json')
+const VERSION_FILE = process.env.VERSION_FILE || '/opt/kinosave/VERSION'
+function appVersion() {
+  try { return readFileSync(VERSION_FILE, 'utf8').trim() || 'unknown' } catch { return 'unknown' }
+}
 let healthHistory = []
 try {
   const loaded = JSON.parse(readFileSync(HEALTH_FILE, 'utf8'))
@@ -399,7 +403,7 @@ async function main() {
     const up = Number(readFileSync('/proc/uptime', 'utf8').split(' ')[0])
     log(`monitor mulai; uptime server ${Math.round(up)}s`)
     if (up < 600) {
-      await send(`🔔 KinoSave: server baru hidup kembali (restart / mati terdeteksi, uptime ${Math.round(up)} detik). Cek layanan dengan kinosave-ctl status.`)
+      await send(`🔔 KinoSave: server baru hidup kembali (restart / mati terdeteksi, uptime ${Math.round(up)} detik, versi ${appVersion()}). Cek layanan dengan kinosave-ctl status.`)
     }
   } catch {}
   let tick = 0

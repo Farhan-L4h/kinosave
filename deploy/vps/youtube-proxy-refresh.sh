@@ -106,7 +106,7 @@ p="\$1"
 # Hentikan lebih awal bila target proksi valid sudah tercapai.
 count=\$(wc -l < "$WORK/working.txt" 2>/dev/null || echo 0)
 [ "\${count:-0}" -ge "$TARGET_VALID" ] && exit 0
-out=\$(TMPDIR="$WORK/yt-tmp" timeout $VALIDATE_TIMEOUT /usr/local/bin/yt-dlp --proxy "\$p" --js-runtimes node --no-playlist --simulate --socket-timeout 10 --retries 0 --extractor-retries 0 --print "PASS %(height)s|%(format_id)s" --extractor-args "youtube:player_client=web_safari,visionos;fetch_pot=always" -f "bestvideo[height<=720]+bestaudio/best[height<=720]/best" "$TEST_URL" 2>/dev/null)
+out=\$(TMPDIR="$WORK/yt-tmp" timeout $VALIDATE_TIMEOUT /usr/local/bin/yt-dlp --proxy "\$p" --js-runtimes node --no-playlist --simulate --socket-timeout 10 --retries 0 --extractor-retries 0 --print "PASS %(height)s|%(format_id)s" --extractor-args "youtube:player_client=web_safari,visionos;fetch_pot=always" --extractor-args "youtubepot-bgutilscript:server_home=/nonexistent" -f "bestvideo[height<=720]+bestaudio/best[height<=720]/best" "$TEST_URL" 2>/dev/null)
 if echo "\$out" | grep -q '^PASS '; then
   ( flock 8; echo "\$p" >> "$WORK/working.txt" ) 8>>"$WORK/working.lock"
 fi

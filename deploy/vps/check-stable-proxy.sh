@@ -79,6 +79,7 @@ out=$(TMPDIR="$WORK/yt-tmp" timeout "$TEST_TIMEOUT" /usr/local/bin/yt-dlp --prox
   --js-runtimes node --no-playlist --simulate --socket-timeout 12 --retries 0 --extractor-retries 0 \
   --print "PASS %(height)s|%(format_id)s" \
   --extractor-args "youtube:player_client=web_safari,visionos;fetch_pot=always" \
+  --extractor-args "youtubepot-bgutilscript:server_home=/nonexistent" \
   -f "bestvideo[height<=720]+bestaudio/best[height<=720]/best" "$TEST_URL" 2>"$WORK/yt.err" || true)
 if printf '%s\n' "$out" | grep -q '^PASS '; then
   info=$(printf '%s\n' "$out" | grep '^PASS ' | head -n 1)

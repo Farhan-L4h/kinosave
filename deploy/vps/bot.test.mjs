@@ -56,7 +56,7 @@ test('extractLink mengambil link dari teks', () => {
 })
 
 test('friendlyError memetakan error penting ke pesan ramah', () => {
-  assert.match(bot.friendlyError('ERROR: Sign in to confirm you are not a bot'), /verifikasi bot/)
+  assert.match(bot.friendlyError('ERROR: Sign in to confirm you are not a bot'), /memblokir server ini/)
   assert.match(bot.friendlyError('ENOSPC: no space left on device'), /Ruang disk server sedang penuh/)
   assert.match(bot.friendlyError('TIMEOUT: proses terlalu lama'), /terlalu lama/)
   assert.match(bot.friendlyError('DISK_FULL'), /hampir penuh/)
@@ -178,4 +178,15 @@ test('status Facebook cookies dan riwayat cek kesehatan terbaca', () => {
   const lines = bot.healthStatusLines(now).join('\n')
   assert.ok(lines.includes('❌ Facebook: gagal 1 mnt lalu (0.9 dtk) · 24 jam: 50% (1/2)'), lines)
   assert.ok(lines.includes('✅ YouTube: OK 1 mnt lalu (4.2 dtk)'), lines)
+})
+
+test('friendlyError menjelaskan YouTube yang memblokir server', () => {
+  assert.match(bot.friendlyError('ERROR: Sign in to confirm you are not a bot'), /memblokir server ini/)
+  assert.match(bot.friendlyError('Sign in to confirm you\u2019re not a bot'), /memblokir server ini/)
+})
+
+test('antrean yang dibatalkan hanya dikenali sekali', () => {
+  bot.cancelQueuedMessage(9001)
+  assert.equal(bot.takeCancelledMessage(9001), true)
+  assert.equal(bot.takeCancelledMessage(9001), false)
 })

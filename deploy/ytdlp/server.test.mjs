@@ -230,6 +230,7 @@ test('probeFormatFps mencari moov di belakang mdat besar lewat Range', async () 
 })
 
 test('probeFormatFps menolak URL non-http, bukan MP4, dan server tanpa Range', async () => {
+  srv.clearFpsProbeCache()
   assert.equal(await srv.probeFormatFps({ url: 'file:///etc/passwd' }, 'tiktok'), null)
   assert.equal(await srv.probeFormatFps({ url: 'https://example.com/v.mp4', protocol: 'm3u8_native' }, 'tiktok'), null)
   const junk = Buffer.from('x'.repeat(1000))
@@ -246,4 +247,23 @@ test('FPS_ALLOWED_VALUES memuat 15 dan 30 serta 60', () => {
   assert.ok(srv.FPS_ALLOWED_VALUES.includes(15))
   assert.ok(srv.FPS_ALLOWED_VALUES.includes(30))
   assert.ok(srv.FPS_ALLOWED_VALUES.includes(60))
+})
+
+test('classifyError memetakan YOUTUBE_BLOCKED ke pesan jelas', () => {
+  const blocked = srv.classifyError('YOUTUBE_BLOCKED')
+  assert.equal(blocked.code, 'YOUTUBE_BLOCKED')
+  assert.match(blocked.error, /memblokir server ini/)
+})
+
+test('probeFormatFps memakai cache sehingga HTTP Range tidak diulang', async () => {
+  srv.clearFpsProbeCache()
+  const head = buildMp4({ tracks: [videoTrack({ timescale: 30000, stts: [[15, 1000]] })] })
+  const file = Buffer.concat([head, box('mdat', Buffer.alloc(300000))])
+  await withFileServer(file, {}, async ({ base, requests }) => {
+    const format = { url: `${base}/video.mp4?token=a`, format_id: 'v1', protocol: 'https' }
+    assert.equal(Math.round(await srv.probeFormatFps(format, 'tiktok')), 30)
+    const afterFirst = requests.length
+    assert.equal(Math.round(await srv.probeFormatFps({ ...format, url: `${base}/video.mp4?token=b` }, 'tiktok')), 30)
+    assert.equal(requests.length, afterFirst)
+  })
 })
