@@ -1,0 +1,94 @@
+# sync-id: fix-youtube-info-fast-20270101123614
+# message: fix: /api/info YouTube gagal cepat di bawah 15 detik
+--- a/deploy/ytdlp/server.mjs
++++ b/deploy/ytdlp/server.mjs
+@@ -76,6 +76,13 @@
+   }
+ }, 10 * 60 * 1000).unref()
+ 
++setInterval(() => {
++  const now = Date.now()
++  for (const [url, entry] of infoInFlight) {
++    if (entry && now - entry.startedAt > YOUTUBE_INFO_LATE_RESULT_TTL_MS) infoInFlight.delete(url)
++  }
++}, 60 * 1000).unref()
++
+ function keyHash(value) {
+   return createHash('sha256').update(value).digest('hex')
+ }
+@@ -691,14 +698,29 @@
+ // Metadata YouTube: beberapa percobaan berjalan paralel (proksi publik terbaik +
+ // koneksi langsung) dan hasil tercepat yang dipakai, sehingga /api/info tetap
+ // cepat walau proksi publik lambat atau IP VPS kena bot-check.
++// Respons ke klien dibatasi di bawah 15 dtk. Proses yt-dlp yang belum selesai
++// tetap berjalan di latar; bila proksi yang sehat akhirnya berhasil, hasilnya
++// disimpan dan dipakai permintaan berikutnya tanpa mengulang yt-dlp.
++const YOUTUBE_INFO_RESPONSE_TIMEOUT_MS = Number(process.env.YOUTUBE_INFO_RESPONSE_TIMEOUT_MS || 12_000)
+ const YOUTUBE_INFO_ATTEMPT_TIMEOUT_MS = Number(process.env.YOUTUBE_INFO_ATTEMPT_TIMEOUT_MS || 25_000)
+ // Koneksi langsung ke YouTube gagal bot-check lebih cepat; jangan tahan respons lama.
+ const YOUTUBE_INFO_DIRECT_TIMEOUT_MS = Number(process.env.YOUTUBE_INFO_DIRECT_TIMEOUT_MS || 10_000)
+-const YOUTUBE_INFO_DEADLINE_MS = Number(process.env.YOUTUBE_INFO_DEADLINE_MS || 30_000)
++const YOUTUBE_INFO_LATE_RESULT_TTL_MS = Number(process.env.YOUTUBE_INFO_LATE_RESULT_TTL_MS || 5 * 60 * 1000)
+ const INFO_CACHE_TTL_MS = Number(process.env.INFO_CACHE_TTL_MS || 10 * 60 * 1000)
+ const INFO_CACHE_MAX = 200
+ const infoCache = new Map()
+ const infoInFlight = new Map()
++
++function startYoutubeInfoEntry(url) {
++  const entry = { task: null, raw: null, startedAt: Date.now() }
++  const task = runYoutubeInfoFast(url)
++  entry.task = task.then((output) => { entry.raw = output; return output })
++  entry.task.catch(() => {
++    if (infoInFlight.get(url) === entry) infoInFlight.delete(url)
++  })
++  infoInFlight.set(url, entry)
++  return entry
++}
+ const YOUTUBE_BLOCK_TTL_MS = Number(process.env.YOUTUBE_BLOCK_TTL_MS || 120_000)
+ let youtubeBlockedUntil = 0
+ 
+@@ -744,11 +766,9 @@
+     let pending = plans.length
+     let lastError = null
+     const kills = []
+-    const deadline = setTimeout(() => finish(reject, lastError || new Error('Informasi YouTube terlalu lama dimuat.')), YOUTUBE_INFO_DEADLINE_MS)
+     function finish(fn, value) {
+       if (done) return
+       done = true
+-      clearTimeout(deadline)
+       for (const kill of kills) kill()
+       fn(value)
+     }
+@@ -1231,12 +1251,27 @@
+         // Bila YouTube baru saja memblokir IP server ini, gagal cepat dengan pesan jelas.
+         if (youtubeBlockedUntil > Date.now()) throw new Error('YOUTUBE_BLOCKED')
+         // Gabungkan permintaan bersamaan untuk URL yang sama.
+-        if (!infoInFlight.has(url)) {
+-          const task = runYoutubeInfoFast(url).finally(() => infoInFlight.delete(url))
+-          infoInFlight.set(url, task)
+-        }
++        if (!infoInFlight.has(url)) startYoutubeInfoEntry(url)
++        const entry = infoInFlight.get(url)
+         try {
+-          raw = await infoInFlight.get(url)
++          if (entry?.raw) {
++            raw = entry.raw
++            if (infoInFlight.get(url) === entry) infoInFlight.delete(url)
++          } else {
++            let timer = null
++            try {
++              raw = await Promise.race([
++                entry.task,
++                new Promise((_, rejectEntry) => {
++                  timer = setTimeout(() => rejectEntry(new Error(`yt-dlp timed out after ${YOUTUBE_INFO_RESPONSE_TIMEOUT_MS} ms (lanjut di latar)`)), YOUTUBE_INFO_RESPONSE_TIMEOUT_MS)
++                  timer.unref?.()
++                }),
++              ])
++            } finally {
++              if (timer) clearTimeout(timer)
++            }
++            if (infoInFlight.get(url) === entry && entry.raw) infoInFlight.delete(url)
++          }
+           youtubeBlockedUntil = 0
+         } catch (error) {
+           if (/sign in to confirm|not a bot/i.test(String(error?.message || error))) youtubeBlockedUntil = Date.now() + YOUTUBE_BLOCK_TTL_MS
