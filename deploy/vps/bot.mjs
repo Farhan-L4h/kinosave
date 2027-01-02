@@ -170,14 +170,18 @@ const YT_FALLBACK_RES = [2160, 1440, 1080, 720, 480, 360]
 const IG_TT_RES = [1080, 720, 480, 360]
 const FPS_ALLOWED = [15, 24, 25, 30, 48, 50, 60]
 const FPS_DEFAULT = [30]
+// Saat info gagal dimuat, jangan paksa 30fps: tampilkan pilihan 60/30 agar
+// video 60fps tidak diam-diam terunduh 30fps.
+const FPS_FALLBACK = [60, 30]
+const INFO_RETRY_DELAYS_MS = [6000, 6000]
 
 // FPS yang tersedia untuk resolusi terpilih. Jika hanya satu (biasanya 30),
 // bot memakai FPS itu tanpa menampilkan pilihan.
 function pickFpsList(item, height) {
   const byRes = item?.fpsByRes && typeof item.fpsByRes === 'object' ? item.fpsByRes : null
   const key = height != null ? String(height) : ''
-  let raw = byRes && key && Array.isArray(byRes[key]) ? byRes[key] : null
-  if (!raw && !byRes && Array.isArray(item?.fpsList)) raw = item.fpsList
+  let raw = byRes && key && Array.isArray(byRes[key]) && byRes[key].length ? byRes[key] : null
+  if (!raw && Array.isArray(item?.fpsList) && item.fpsList.length) raw = item.fpsList
   const list = [...new Set((raw || []).map((v) => Number(v)).filter((v) => FPS_ALLOWED.includes(v)))].sort((a, b) => b - a)
   return list.length ? list : [FPS_DEFAULT[0]]
 }
@@ -434,16 +438,29 @@ function buildFormatArgs(kind, quality, fps, muted = false, platform = '') {
   ]
 }
 
-async function fetchMediaInfo(url) {
-  const response = await fetch(`${LOCAL_API}/api/info`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'Authorization': `Api-Key ${LOCAL_API_KEY}` },
-    body: JSON.stringify({ url }),
-    signal: AbortSignal.timeout(60000),
-  })
-  const data = await response.json().catch(() => ({}))
-  if (!response.ok) throw new Error(data.error || `HTTP ${response.status}`)
-  return data
+async function fetchMediaInfo(url, { retryDelaysMs = INFO_RETRY_DELAYS_MS } = {}) {
+  let lastError = null
+  for (let attempt = 0; attempt <= retryDelaysMs.length; attempt += 1) {
+    const response = await fetch(`${LOCAL_API}/api/info`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Authorization': `Api-Key ${LOCAL_API_KEY}` },
+      body: JSON.stringify({ url }),
+      signal: AbortSignal.timeout(60000),
+    })
+    const data = await response.json().catch(() => ({}))
+    if (response.ok) return data
+    const error = new Error(data.error || `HTTP ${response.status}`)
+    error.code = data.code
+    error.status = response.status
+    lastError = error
+    const retryable = data.code === 'PROVIDER_TIMEOUT' || response.status === 503 || response.status === 504
+    if (!retryable || attempt >= retryDelaysMs.length) throw error
+    // Server tetap memproses yt-dlp di latar; permintaan berikutnya memakai
+    // hasil yang sudah selesai tanpa mengulang yt-dlp.
+    log('info timeout; mencoba lagi memakai hasil latar')
+    await sleep(Number(retryDelaysMs[attempt]) || 0)
+  }
+  throw lastError || new Error('Metadata tidak dapat diambil.')
 }
 
 async function downloadMedia({ dir, url, kind, quality, platform, fps, song }) {
@@ -889,7 +906,7 @@ async function chooseMode(chatId, mode) {
 async function handleLink(chatId, link, mode) {
   let title = link.platform
   let resolutions = mode === 'audio' ? AUDIO_BITRATES : (link.platform === 'YouTube' ? YT_FALLBACK_RES : IG_TT_RES)
-  let fpsList = FPS_DEFAULT
+  let fpsList = FPS_FALLBACK
   let fpsByRes = null
   let sizes = null
   let duration = null
@@ -1285,6 +1302,7 @@ export {
   rememberJob, setErrorMsg, lastJobs, saveLastJobs, pruneLastJobs, pruneBotTemp,
   sizeLabel, videoChoiceLabel, audioChoiceLabel, sizesEst, youtubeProxyStatus, buildStatus,
   appVersion, cancelQueuedMessage, takeCancelledMessage,
+  pickFpsList, fetchMediaInfo,
 }
 
 function resetYtProxyCooldown() { ytProxyCooldown.clear() }

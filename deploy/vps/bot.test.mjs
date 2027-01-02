@@ -190,3 +190,41 @@ test('antrean yang dibatalkan hanya dikenali sekali', () => {
   assert.equal(bot.takeCancelledMessage(9001), true)
   assert.equal(bot.takeCancelledMessage(9001), false)
 })
+
+test('pickFpsList otomatis 30fps atau satu FPS, dan menampilkan pilihan bila ada beberapa FPS', () => {
+  assert.deepEqual(bot.pickFpsList({ fpsByRes: { 360: [30] } }, '360'), [30])
+  assert.deepEqual(bot.pickFpsList({ fpsByRes: { 1080: [60] } }, '1080'), [60])
+  assert.deepEqual(bot.pickFpsList({ fpsByRes: { 1080: [30, 60] } }, '1080'), [60, 30])
+  // Resolusi tanpa entri memakai daftar FPS umum, bukan default 30.
+  assert.deepEqual(bot.pickFpsList({ fpsByRes: { 360: [30] }, fpsList: [30, 60] }, '1080'), [60, 30])
+  // Info gagal: fallback menawarkan 60/30 agar 60fps tidak terpaksa jadi 30fps.
+  assert.deepEqual(bot.pickFpsList({ fpsByRes: null, fpsList: [60, 30] }, '1080'), [60, 30])
+  assert.deepEqual(bot.pickFpsList({}, '720'), [30])
+})
+
+test('fetchMediaInfo mengulang setelah PROVIDER_TIMEOUT dan memakai fpsByRes hasil latar', async () => {
+  const originalFetch = globalThis.fetch
+  let calls = 0
+  globalThis.fetch = async () => {
+    calls += 1
+    if (calls === 1) {
+      return new Response(JSON.stringify({ code: 'PROVIDER_TIMEOUT', error: 'Platform terlalu lama merespons.' }), {
+        status: 503,
+        headers: { 'Content-Type': 'application/json' },
+      })
+    }
+    return new Response(JSON.stringify({
+      resolutions: ['360', '720', '1080'],
+      fps: [30, 60],
+      fpsByRes: { 360: [30], 720: [60], 1080: [60] },
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  }
+  try {
+    const info = await bot.fetchMediaInfo('https://youtu.be/sv4MbfCpSNk', { retryDelaysMs: [0] })
+    assert.equal(calls, 2)
+    assert.deepEqual(info.fpsByRes['1080'], [60])
+    assert.deepEqual(bot.pickFpsList(info, '1080'), [60])
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
