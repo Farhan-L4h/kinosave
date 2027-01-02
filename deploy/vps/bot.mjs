@@ -173,7 +173,7 @@ const FPS_DEFAULT = [30]
 // Saat info gagal dimuat, jangan paksa 30fps: tampilkan pilihan 60/30 agar
 // video 60fps tidak diam-diam terunduh 30fps.
 const FPS_FALLBACK = [60, 30]
-const INFO_RETRY_DELAYS_MS = [6000, 6000]
+const INFO_RETRY_DELAYS_MS = [6000, 6000, 4000]
 
 // FPS yang tersedia untuk resolusi terpilih. Jika hanya satu (biasanya 30),
 // bot memakai FPS itu tanpa menampilkan pilihan.
