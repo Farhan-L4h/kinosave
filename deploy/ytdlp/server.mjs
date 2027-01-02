@@ -1379,6 +1379,7 @@ const server = createServer(async (request, response) => {
         .filter((value) => value > 0)
         .sort((a, b) => b - a)[0] || 0
       const videoBytesByRes = new Map()
+      const videoBytesByResFps = new Map()
       for (const item of formats) {
         if (!item.vcodec || item.vcodec === 'none') continue
         const q = snappedHeight(item)
@@ -1387,11 +1388,29 @@ const server = createServer(async (request, response) => {
         if (!(bytes > 0)) continue
         const key = String(q)
         videoBytesByRes.set(key, Math.max(videoBytesByRes.get(key) || 0, bytes))
+        const parsedFps = parseFpsValue(item.fps)
+        const roundedFps = parsedFps == null ? NaN : Math.round(parsedFps)
+        if (FPS_ALLOWED.includes(roundedFps)) {
+          const fkey = `${key}|${roundedFps}`
+          videoBytesByResFps.set(fkey, Math.max(videoBytesByResFps.get(fkey) || 0, bytes))
+        }
       }
       const sizes = {}
       for (const res of resolutions) {
         const videoBytes = videoBytesByRes.get(res) || 0
         if (videoBytes > 0) sizes[res] = Math.round(((videoBytes + audioBytes) / (1024 * 1024)) * 10) / 10
+      }
+      // Perkiraan ukuran per resolusi dan FPS (60fps biasanya jauh lebih besar).
+      const sizesByFps = {}
+      for (const res of resolutions) {
+        const values = fpsByRes[res] || []
+        if (!values.length) continue
+        const perFps = {}
+        for (const f of values) {
+          const videoBytes = videoBytesByResFps.get(`${res}|${f}`) || videoBytesByRes.get(res) || 0
+          if (videoBytes > 0) perFps[String(f)] = Math.round(((videoBytes + audioBytes) / (1024 * 1024)) * 10) / 10
+        }
+        if (Object.keys(perFps).length) sizesByFps[res] = perFps
       }
       const duration = durationSec > 0 ? Math.round(durationSec) : undefined
       const hasAudio = formats.some((item) => item.acodec && item.acodec !== 'none') || Boolean(info.acodec && info.acodec !== 'none')
@@ -1401,7 +1420,7 @@ const server = createServer(async (request, response) => {
         if (!m) return ''
         return m[1].trim().replace(/^["']|["']$/g, '').slice(0, 120)
       }
-      const payload = { title: safeFileTitle(info.title || ''), resolutions, fps, fpsByRes, platform, sizes, duration, hasAudio, song: extractSong(info.description || '') }
+      const payload = { title: safeFileTitle(info.title || ''), resolutions, fps, fpsByRes, platform, sizes, sizesByFps, duration, hasAudio, song: extractSong(info.description || '') }
       writeInfoCache(url, payload)
       return send(response, 200, payload)
     } catch (error) {

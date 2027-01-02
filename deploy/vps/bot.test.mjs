@@ -228,3 +228,35 @@ test('fetchMediaInfo mengulang setelah PROVIDER_TIMEOUT dan memakai fpsByRes has
     globalThis.fetch = originalFetch
   }
 })
+
+test('peringatan ukuran >48 MB sebelum unduh dan tawaran resolusi yang muat', () => {
+  const item = {
+    resolutions: ['360', '480', '720', '1080'],
+    sizes: { '360': 13.3, '480': 21.9, '720': 56.9, '1080': 95.3 },
+    sizesByFps: { '360': { '30': 13.3 }, '480': { '30': 21.9 }, '720': { '60': 56.9 }, '1080': { '60': 95.3 } },
+  }
+  assert.equal(bot.estimateSizeMb(item, '720', 60), 56.9)
+  assert.equal(bot.fitsTelegram(56.9), false)
+  assert.equal(bot.fitsTelegram(21.9), true)
+  assert.equal(bot.resolutionFits(item, '720'), false)
+  assert.equal(bot.resolutionFits(item, '480'), true)
+  assert.equal(bot.resolutionChoiceLabel(item, '720'), '720p · ±56.9 MB ⚠️')
+  assert.equal(bot.resolutionChoiceLabel(item, '480'), '480p · ±21.9 MB')
+  const payload = bot.overLimitPayload(item, 'tok', '720', 60)
+  assert.match(payload.text, /melebihi batas unggah bot \(48 MB\)/)
+  const data = payload.reply_markup.inline_keyboard.flat().map((b) => b.callback_data)
+  assert.ok(data.includes('kdl|res|tok|360'))
+  assert.ok(data.includes('kdl|res|tok|480'))
+  assert.ok(!data.includes('kdl|res|tok|720'))
+  // Resolusi campuran: 30fps muat, 60fps tidak.
+  const mixed = { resolutions: ['720'], sizes: { '720': 56.9 }, sizesByFps: { '720': { '30': 28.4, '60': 56.9 } } }
+  assert.equal(bot.resolutionFits(mixed, '720'), true)
+  assert.equal(bot.resolutionChoiceLabel(mixed, '720'), '720p · ±28.4 MB')
+  assert.match(bot.sizesEst(mixed, '720', 60), /melebihi batas/)
+  assert.equal(bot.sizesEst(mixed, '720', 30), '\nPerkiraan ukuran: ±28.4 MB')
+  // Tidak ada resolusi muat: tawarkan Audio MP3.
+  const none = { resolutions: ['1080'], sizes: { '1080': 95.3 } }
+  const noFit = bot.overLimitPayload(none, 'tok', '1080', 60)
+  assert.match(noFit.text, /Tidak ada resolusi video yang muat/)
+  assert.deepEqual(noFit.reply_markup.inline_keyboard[0][0], { text: '🎵 Pilih Audio MP3', callback_data: 'kdl|audio|tok|128' })
+})

@@ -15,6 +15,7 @@ const YTDLP_BIN = process.env.YTDLP_BIN || 'yt-dlp'
 const COOKIES_FILE = (process.env.COOKIES_FILE || '').trim()
 const FACEBOOK_COOKIES_FILE = (process.env.FACEBOOK_COOKIES_FILE || '').trim()
 const MAX_UPLOAD_BYTES = 48 * 1024 * 1024
+const MAX_UPLOAD_MB = MAX_UPLOAD_BYTES / (1024 * 1024)
 const LOG_DIR = process.env.LOG_DIR || '/var/log/kinosave'
 // VPS memakai overlay host bersama: statfs/df menampilkan sisa disk host,
 // bukan kuota VPS (15 GB). Jadi batasi pemakaian data KinoSave sendiri.
@@ -597,15 +598,73 @@ function sizeLabel(mbValue) {
   return `±${Math.round(value * 10) / 10} MB`
 }
 
-function sizesEst(item, height) {
-  const label = sizeLabel(item?.sizes?.[String(height)])
-  return label ? `\nPerkiraan ukuran: ${label}` : ''
+function estimateSizeMb(item, height, fps = null) {
+  const key = String(height)
+  const byFps = item?.sizesByFps && typeof item.sizesByFps === 'object' ? item.sizesByFps[key] : null
+  if (fps != null && byFps && Number(byFps[String(fps)]) > 0) return Number(byFps[String(fps)])
+  const plain = Number(item?.sizes?.[key])
+  return Number.isFinite(plain) && plain > 0 ? plain : 0
+}
+
+function fitsTelegram(mbValue) {
+  const value = Number(mbValue)
+  return !(value > 0) || value <= MAX_UPLOAD_MB
+}
+
+// Resolusi dianggap muat bila setidaknya satu FPS yang tersedia muat di Telegram.
+function resolutionFits(item, height) {
+  const key = String(height)
+  const byFps = item?.sizesByFps && typeof item.sizesByFps === 'object' ? item.sizesByFps[key] : null
+  if (byFps && typeof byFps === 'object') {
+    const values = Object.values(byFps).map((v) => Number(v)).filter((v) => v > 0)
+    if (values.length) return values.some((v) => v <= MAX_UPLOAD_MB)
+  }
+  return fitsTelegram(estimateSizeMb(item, height))
+}
+
+function sizesEst(item, height, fps = null) {
+  const est = estimateSizeMb(item, height, fps)
+  const label = sizeLabel(est)
+  if (!label) return ''
+  return `\nPerkiraan ukuran: ${label}${fitsTelegram(est) ? '' : ` ⚠️ melebihi batas unggah bot (${MAX_UPLOAD_MB} MB)`}`
 }
 
 function videoChoiceLabel(height, sizes) {
   const est = sizes && sizes[String(height)]
   const label = sizeLabel(est)
   return label ? `${height}p · ${label}` : `${height}p`
+}
+
+function resolutionChoiceLabel(item, height) {
+  const key = String(height)
+  const byFps = item?.sizesByFps && typeof item.sizesByFps === 'object' ? item.sizesByFps[key] : null
+  const values = byFps && typeof byFps === 'object' ? Object.values(byFps).map((v) => Number(v)).filter((v) => v > 0) : []
+  let est = Number(item?.sizes?.[key]) || 0
+  // Bila hanya sebagian FPS yang muat, tampilkan ukuran terkecil yang muat.
+  if (values.length && fitsTelegram(Math.min(...values))) est = Math.min(...values)
+  const label = sizeLabel(est)
+  if (!label) return `${height}p`
+  return fitsTelegram(est) ? `${height}p · ${label}` : `${height}p · ${label} ⚠️`
+}
+
+function overLimitPayload(item, token, height, fps = null) {
+  const est = estimateSizeMb(item, height, fps)
+  const all = Array.isArray(item?.resolutions) && item.resolutions.length
+    ? item.resolutions.map((v) => Number(v)).filter(Boolean)
+    : Object.keys(item?.sizes || {}).map((v) => Number(v)).filter(Boolean)
+  const fits = all.filter((h) => resolutionFits(item, h))
+  const buttons = chunkButtons(fits.map((h) => ({
+    text: resolutionChoiceLabel(item, h),
+    callback_data: `kdl|res|${token}|${h}`,
+  })), 3)
+  if (!buttons.length) buttons.push([{ text: '🎵 Pilih Audio MP3', callback_data: `kdl|audio|${token}|128` }])
+  buttons.push([{ text: '❌ Batal', callback_data: 'kdl|cancel' }])
+  const fpsText = fps ? ` ${fps}fps` : ''
+  const sizeText = sizeLabel(est)
+  const text = fits.length
+    ? `⚠️ ${height}p${fpsText}${sizeText ? ` ${sizeText}` : ''} melebihi batas unggah bot (${MAX_UPLOAD_MB} MB).\n\nPilih resolusi yang muat di Telegram:`
+    : `⚠️ ${height}p${fpsText}${sizeText ? ` ${sizeText}` : ''} melebihi batas unggah bot (${MAX_UPLOAD_MB} MB).\n\nTidak ada resolusi video yang muat di Telegram. Coba Audio MP3.`
+  return { text, reply_markup: { inline_keyboard: buttons } }
 }
 
 function audioChoiceLabel(bitrate, durationSec) {
@@ -667,7 +726,7 @@ async function processJob({ chatId, messageId, url, platform, kind, quality, fps
     const media = await downloadMedia({ dir, url, kind, quality, platform, fps, song })
     const size = statSync(media.file).size
     if (size > MAX_UPLOAD_BYTES) {
-      await edit(`⚠️ File ${mb(size)} MB melebihi batas bot Telegram (50 MB). Coba resolusi lebih rendah atau pilih Audio MP3.`)
+      await edit(`⚠️ File ${mb(size)} MB melebihi batas unggah bot (${MAX_UPLOAD_MB} MB). Coba resolusi lebih rendah atau pilih Audio MP3.`)
       return
     }
     await edit(`📤 Mengunggah ke Telegram... (${mb(size)} MB)`)
@@ -909,6 +968,7 @@ async function handleLink(chatId, link, mode) {
   let fpsList = FPS_FALLBACK
   let fpsByRes = null
   let sizes = null
+  let sizesByFps = null
   let duration = null
   let hasAudio = true
   let song = ''
@@ -924,6 +984,7 @@ async function handleLink(chatId, link, mode) {
     }
     if (info.fpsByRes && typeof info.fpsByRes === 'object') fpsByRes = info.fpsByRes
     if (info.sizes && typeof info.sizes === 'object') sizes = info.sizes
+    if (info.sizesByFps && typeof info.sizesByFps === 'object') sizesByFps = info.sizesByFps
     const d = Number(info.duration)
     if (Number.isFinite(d) && d > 0) duration = d
   } catch (error) {
@@ -950,6 +1011,7 @@ async function handleLink(chatId, link, mode) {
       fpsList,
       fpsByRes,
       sizes,
+      sizesByFps,
       duration,
       song,
       quality: String(fixRes),
@@ -980,6 +1042,7 @@ async function handleLink(chatId, link, mode) {
     fpsList,
     fpsByRes,
     sizes,
+    sizesByFps,
     duration,
     createdAt: Date.now(),
   })
@@ -997,12 +1060,18 @@ async function handleLink(chatId, link, mode) {
     return
   }
 
-  const resButtons = chunkButtons(resolutions.map((h) => ({ text: videoChoiceLabel(h, sizes), callback_data: `kdl|res|${token}|${h}` })), 3)
+  const sizeInfo = { resolutions, sizes, sizesByFps }
+  const fittingRes = resolutions.filter((h) => resolutionFits(sizeInfo, h))
+  const overRes = resolutions.filter((h) => !fittingRes.includes(h))
+  const resButtons = chunkButtons(resolutions.map((h) => ({ text: resolutionChoiceLabel(sizeInfo, h), callback_data: `kdl|res|${token}|${h}` })), 3)
   resButtons.push([{ text: '❌ Batal', callback_data: 'kdl|cancel' }])
   const estimateNote = sizes && Object.keys(sizes).length ? '\nPerkiraan ukuran di tombol.' : ''
+  const limitNote = overRes.length
+    ? `\n⚠️ Batas unggah bot ${MAX_UPLOAD_MB} MB. ${fittingRes.length ? `Resolusi muat: ${fittingRes.map((h) => `${h}p`).join(', ')}.` : 'Tidak ada resolusi video yang muat; pilih Audio MP3.'}`
+    : ''
   await tg('sendMessage', {
     chat_id: chatId,
-    text: `🎞️ ${link.platform}\n${safeTitle(title)}\n${durationLine}Format: MP4 (H.264/AAC)${estimateNote}\n\nPilih resolusi:`,
+    text: `🎞️ ${link.platform}\n${safeTitle(title)}\n${durationLine}Format: MP4 (H.264/AAC)${estimateNote}${limitNote}\n\nPilih resolusi:`,
     disable_web_page_preview: true,
     reply_markup: { inline_keyboard: resButtons },
   })
@@ -1156,6 +1225,11 @@ async function handleCallback(query) {
     const fpsList = pickFpsList(item, height)
     if (fpsList.length <= 1) {
       const autoFps = fpsList[0]
+      if (!fitsTelegram(estimateSizeMb(item, height, autoFps))) {
+        const payload = overLimitPayload(item, token, height, autoFps)
+        await tg('editMessageText', { chat_id: chatId, message_id: messageId, ...payload }).catch(() => {})
+        return
+      }
       pending.delete(token)
       await tg('editMessageText', {
         chat_id: chatId,
@@ -1171,9 +1245,15 @@ async function handleCallback(query) {
       text: `🎞️ ${item.platform}\n${item.title}\n\n✅ Resolusi: ${height}p`,
       disable_web_page_preview: true,
     }).catch(() => {})
-    const buttons = chunkButtons(fpsList.map((f) => ({ text: `${f} fps`, callback_data: `kdl|fps|${token}|${f}` })), 3)
+    const buttons = chunkButtons(fpsList.map((f) => {
+      const est = estimateSizeMb(item, height, f)
+      const sizeText = sizeLabel(est)
+      const over = !fitsTelegram(est)
+      return { text: `${f} fps${sizeText ? ` · ${sizeText}` : ''}${over ? ' ⚠️' : ''}`, callback_data: `kdl|fps|${token}|${f}` }
+    }), 2)
     buttons.push([{ text: '❌ Batal', callback_data: 'kdl|cancel' }])
-    const estLine = sizesEst(item, height)
+    const perFpsSizes = [...new Set(fpsList.map((f) => estimateSizeMb(item, height, f)).filter((v) => v > 0))]
+    const estLine = perFpsSizes.length === 1 ? sizesEst(item, height, fpsList[0]) : ''
     await tg('sendMessage', {
       chat_id: chatId,
       text: `🎞️ ${item.platform} — ${item.title}\nFormat: MP4 (H.264/AAC)${estLine}\n\nPilih FPS:`,
@@ -1201,7 +1281,14 @@ async function handleCallback(query) {
       await tg('editMessageText', { chat_id: chatId, message_id: messageId, text: '⌛ Sesi sudah kedaluwarsa. Kirim ulang link.' }).catch(() => {})
       return
     }
-    item.fps = Number(fps)
+    const chosenFps = Number(fps)
+    if (!fitsTelegram(estimateSizeMb(item, item.quality, chosenFps))) {
+      item.fps = chosenFps
+      const payload = overLimitPayload(item, token, item.quality, chosenFps)
+      await tg('editMessageText', { chat_id: chatId, message_id: messageId, ...payload }).catch(() => {})
+      return
+    }
+    item.fps = chosenFps
     pending.delete(token)
     await tg('editMessageText', { chat_id: chatId, message_id: messageId, text: `🕒 Masuk antrean posisi ${queuePosition()}... (${item.quality}p ${fps}fps)`, reply_markup: { inline_keyboard: [[{ text: '⏹ Batalkan antrean', callback_data: `kdl|stop|${messageId}` }]] } }).catch(() => {})
     enqueue(() => processJob({ chatId, messageId, url: item.url, platform: item.platform, kind: 'video', quality: item.quality, fps: item.fps, title: item.title }))
@@ -1300,7 +1387,8 @@ export {
   loadStableYtProxies, maskProxy, proxyHost,
   loadYtProxies, pickYtProxies, markYtProxy, resetYtProxyCooldown,
   rememberJob, setErrorMsg, lastJobs, saveLastJobs, pruneLastJobs, pruneBotTemp,
-  sizeLabel, videoChoiceLabel, audioChoiceLabel, sizesEst, youtubeProxyStatus, buildStatus,
+  sizeLabel, videoChoiceLabel, resolutionChoiceLabel, audioChoiceLabel, sizesEst, youtubeProxyStatus, buildStatus,
+  estimateSizeMb, fitsTelegram, resolutionFits, overLimitPayload,
   appVersion, cancelQueuedMessage, takeCancelledMessage,
   pickFpsList, fetchMediaInfo,
 }
