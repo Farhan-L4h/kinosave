@@ -6,3 +6,4 @@
 2027-01-02T07:30:24Z | status=success | actor=Farhan-L4h | head=525cd78699176254df017a71b4750c0b5c720b27 | message=fix: retry info YouTube dan pilihan FPS 60/30 di bot
 2027-01-02T07:34:11Z | status=success | actor=Farhan-L4h | head=6c9e064a856c1ac36679204148f2c608af31fc91 | message=fix: tambah retry singkat saat info YouTube terlambat selesai
 2027-01-02T07:50:44Z | status=success | actor=Farhan-L4h | head=9183cf1fc9ab017cc59537b67ccb1b03e866e092 | message=fix: peringatkan ukuran >48 MB sebelum unduh dan tawarkan resolusi yang muat
+2027-01-02T08:33:05Z | status=success | actor=Farhan-L4h | head=19c6d5aecc32ec75c7dd542f55c411d2ff7599ee | message=fix(web): FPS options follow selected resolution
