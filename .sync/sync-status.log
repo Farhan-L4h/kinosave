@@ -4,3 +4,4 @@
 2027-01-01T11:51:31Z | status=success | actor=Farhan-L4h | head=175114ed80cd2bd27e3df553fd484705f8df002e | message=fix: format unduhan video portrait TikTok Instagram
 2027-01-01T12:37:25Z | status=success | actor=Farhan-L4h | head=95331c6fdda087cbc1e5800725c411b01b41e4fb | message=fix: /api/info YouTube gagal cepat di bawah 15 detik
 2027-01-02T07:30:24Z | status=success | actor=Farhan-L4h | head=525cd78699176254df017a71b4750c0b5c720b27 | message=fix: retry info YouTube dan pilihan FPS 60/30 di bot
+2027-01-02T07:34:11Z | status=success | actor=Farhan-L4h | head=6c9e064a856c1ac36679204148f2c608af31fc91 | message=fix: tambah retry singkat saat info YouTube terlambat selesai
